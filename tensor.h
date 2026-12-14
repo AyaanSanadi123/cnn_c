@@ -1,0 +1,20 @@
+
+// tensor is the 
+
+
+
+#ifndef TENSOR_H
+#define TENSOR_H
+typedef float real_t;
+
+typedef struct {
+    real_t * data;
+    int N; // batch size 
+    int H; // height
+    int W; // width
+    int C; // channels -> for mnist is 1 for rgb is 3
+} Tensor;
+
+Tensor* create_tensor(int N,int H,int W,int C);
+void free_tensor(Tensor* t);
+#endif

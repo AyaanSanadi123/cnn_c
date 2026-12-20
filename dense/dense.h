@@ -15,7 +15,12 @@ typedef struct {
     const Tensor *last_in; // cached input from forward pass (needed to compute dW)
 } Dense;
 
-Dense *create_dense(int N, int H, int W, int C, int out_features);
+typedef enum {
+    INIT_XAVIER,
+    INIT_HE
+} InitType;
+
+Dense *create_dense(int N, int H, int W, int C, int out_features, InitType init);
 void free_dense(Dense *layer);
 Tensor *dense_forward(Dense *layer, const Tensor *in);
 Tensor *dense_backprop(Dense *layer, const Tensor *d_out, real_t lr);

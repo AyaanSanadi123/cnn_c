@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <math.h>
 
-Dense *create_dense(int N, int H, int W, int C, int out_features) {
+Dense *create_dense(int N, int H, int W, int C, int out_features, InitType init) {
     if (N <= 0 || H <= 0 || W <= 0 || C <= 0 || out_features <= 0) return NULL;
 
     Dense *layer = calloc(1, sizeof(Dense));
@@ -24,8 +24,13 @@ Dense *create_dense(int N, int H, int W, int C, int out_features) {
         return NULL;
     }
 
-    // Xavier/Glorot uniform initialization: random values in [-limit, +limit]
-    real_t limit = sqrtf(6.0f / (real_t)(in_features + out_features));
+    // Uniform weight initialization in [-limit, +limit]
+    real_t limit;
+    if (init == INIT_HE) {
+        limit = sqrtf(6.0f / (real_t)in_features);
+    } else {
+        limit = sqrtf(6.0f / (real_t)(in_features + out_features));
+    }
     size_t total_weights = (size_t)in_features * out_features;
     for (size_t i = 0; i < total_weights; i++) {
         real_t r = (real_t)rand() / (real_t)RAND_MAX; // [0.0, 1.0]
@@ -44,4 +49,77 @@ void free_dense(Dense *layer) {
     free_tensor(layer->d_in);
     // Note: do NOT free layer->last_in; it belongs to the previous layer
     free(layer);
+}
+
+Tensor *dense_forward(Dense *layer, const Tensor *in) {
+    // Phase 1: Cache input for backprop (needed to compute dW)
+    layer->last_in = in;
+
+    int N = in->N;
+    int in_f = layer->in_features;
+    int out_f = layer->out_features;
+
+    // Phase 2: Visit each sample n and each output neuron j
+    for (int n = 0; n < N; n++) {
+        for (int j = 0; j < out_f; j++) {
+            real_t sum = layer->biases->data[j];
+
+            // Phase 3: Dot product over all input features i
+            for (int i = 0; i < in_f; i++) {
+                real_t x = in->data[(size_t)n * in_f + i];
+                real_t w = layer->weights->data[(size_t)i * out_f + j];
+                sum += x * w;
+            }
+
+            // Phase 4: Store result
+            layer->out->data[(size_t)n * out_f + j] = sum;
+        }
+    }
+
+    return layer->out;
+}
+
+Tensor *dense_backprop(Dense *layer, const Tensor *d_out, real_t lr) {
+    const Tensor *in = layer->last_in;
+    int N = d_out->N;
+    int in_f = layer->in_features;
+    int out_f = layer->out_features;
+
+    // Phase 1: Compute d_in using the OLD weights (before updating W)
+    for (int n = 0; n < N; n++) {
+        for (int i = 0; i < in_f; i++) {
+            real_t sum = 0.0f;
+            for (int j = 0; j < out_f; j++) {
+                real_t grad_out = d_out->data[(size_t)n * out_f + j];
+                real_t w = layer->weights->data[(size_t)i * out_f + j];
+                sum += grad_out * w;
+            }
+            layer->d_in->data[(size_t)n * in_f + i] = sum;
+        }
+    }
+
+    // Phase 2: Compute weight gradients and update W
+    for (int i = 0; i < in_f; i++) {
+        for (int j = 0; j < out_f; j++) {
+            real_t grad_w = 0.0f;
+            for (int n = 0; n < N; n++) {
+                real_t x = in->data[(size_t)n * in_f + i];
+                real_t grad_out = d_out->data[(size_t)n * out_f + j];
+                grad_w += x * grad_out;
+            }
+            layer->weights->data[(size_t)i * out_f + j] -= lr * grad_w;
+        }
+    }
+
+    // Phase 3: Compute bias gradients and update b
+    for (int j = 0; j < out_f; j++) {
+        real_t grad_b = 0.0f;
+        for (int n = 0; n < N; n++) {
+            grad_b += d_out->data[(size_t)n * out_f + j];
+        }
+        layer->biases->data[j] -= lr * grad_b;
+    }
+
+    // Phase 4: Return gradient for the previous layer
+    return layer->d_in;
 }

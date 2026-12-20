@@ -13,7 +13,7 @@ MaxPool2D* create_maxpool(int n,int h,int w,int c,int pool_size,int stride,int p
     pool -> d_in = create_tensor(n,h,w,c);
     pool -> out = create_tensor(n,h,w,c);
 
-    if(pool -> din == NULL || pool -> out == NULL){
+    if(pool -> d_in == NULL || pool -> out == NULL){
         free_pool(pool);
         return NULL;
     }

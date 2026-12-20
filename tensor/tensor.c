@@ -11,6 +11,11 @@ Tensor* create_tensor(int N,int H,int W,int C){
 
     return t;
 }
+
+size_t tensor_idx(const Tensor *t, int n, int h, int w, int c) {
+    return ((((size_t)n * t->H + h) * t->W + w) * t->C) + c;
+}
+
 void free_tensor(Tensor* t){
     if(t == NULL) return;
 

@@ -1,6 +1,9 @@
 
 #ifndef TENSOR_H
 #define TENSOR_H
+
+#include <stddef.h>
+
 typedef float real_t;
 
 typedef struct {
@@ -12,8 +15,12 @@ typedef struct {
 } Tensor;
 
 Tensor* create_tensor(int N,int H,int W,int C);
-size_t tensor_idx(const Tensor *t, int n, int h, int w, int c);
 void free_tensor(Tensor* t);
+
+static inline size_t tensor_idx(const Tensor *t, int n, int h, int w, int c) {
+    return ((((size_t)n * t->H + h) * t->W + w) * t->C) + c;
+}
+
 #endif
 
 // the tensor is the most fundamental (atomic) unit of the entire architecture 

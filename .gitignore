@@ -1,0 +1,9 @@
+# MNIST raw binary dataset (re-download using data/download_mnist.ps1 or .sh)
+data/*-ubyte
+data/*.gz
+
+# C build artifacts
+*.o
+*.exe
+*.out
+*.pch

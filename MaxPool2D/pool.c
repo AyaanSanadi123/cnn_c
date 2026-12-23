@@ -4,7 +4,7 @@
 #include<float.h>
 
 MaxPool2D* create_maxpool(int n,int h,int w,int c,int pool_size,int stride,int pad){
-    MaxPool2D* pool = (MaxPool2D*)malloc(sizeof(MaxPool2D));
+    MaxPool2D* pool = (MaxPool2D*)calloc(1, sizeof(MaxPool2D));
     if(pool == NULL) return NULL;
 
     pool -> pool_size = pool_size;
@@ -17,12 +17,13 @@ MaxPool2D* create_maxpool(int n,int h,int w,int c,int pool_size,int stride,int p
     pool -> d_in = create_tensor(n,h,w,c);
     pool -> out = create_tensor(n,h_out,w_out,c);
 
-    if(pool -> d_in == NULL || pool -> out == NULL){
+    size_t outsize = (size_t) n * h_out * w_out * c;
+    pool -> max_id = calloc(outsize,sizeof(size_t));
+
+    if(pool -> d_in == NULL || pool -> out == NULL || pool -> max_id == NULL){
         free_pool(pool);
         return NULL;
     }
-    size_t outsize = (size_t) n * h_out * w_out * c;
-    pool -> max_id = calloc(outsize,sizeof(size_t));
     return pool;
 }
 void free_pool(MaxPool2D* pool){
@@ -30,6 +31,7 @@ void free_pool(MaxPool2D* pool){
 
     if(pool ->d_in != NULL)free_tensor(pool -> d_in);
     if(pool -> out != NULL)free_tensor(pool->out);
+    if(pool -> max_id != NULL)free(pool -> max_id);
 
     free(pool);
 }
@@ -71,17 +73,17 @@ Tensor* maxpool_forward( MaxPool2D* pool,const Tensor* in){
         for (int oh = 0; oh < H_out; oh++) {
             for (int ow = 0; ow < W_out; ow++) {
                 for (int c = 0; c < C; c++) { // for mnist channel is 1,but system must be able to handle rgb
-                    // we visit every output cell and figure out what to put in it 
-                    // reset the values 
-                    real_t max_val = -FLT_MAX;
-                   
                     // best index in the pool 
                     size_t best_idx = find_window_max(pool, in, n, oh, ow, c);
+                    size_t out_idx = tensor_idx(pool->out, n, oh, ow, c);
+                    pool->out->data[out_idx] = in->data[best_idx];
+                    pool->max_id[out_idx] = best_idx;
                 }
             }
         }
     }
 
+    return pool->out;
 }
 Tensor* maxpool_backprop(MaxPool2D* pool, const Tensor* d_out) {
    

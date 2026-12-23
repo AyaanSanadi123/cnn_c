@@ -203,7 +203,7 @@ static real_t conv_kernel_grad(const Conv2D *layer, const Tensor *in,
         }
     }
 
-    return grad_k;
+    return grad_k; // this is the loss of one single float inside one kernal
 }
 
 // File-local helper: computes the total gradient for filter f's bias
@@ -226,7 +226,7 @@ static real_t conv_bias_grad(const Tensor *d_out, int f) {
     return grad_b;
 }
 
-Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) {
+Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) { // d_out shape (N, H_out, W_out, num_filters)
     const Tensor *in = layer->last_in;
 
     int N     = d_out->N;
@@ -266,9 +266,9 @@ Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) {
         for (int kh = 0; kh < layer->kernel_size; kh++) {
             for (int kw = 0; kw < layer->kernel_size; kw++) {
                 for (int ic = 0; ic < C_in; ic++) {
-                    real_t grad_k = conv_kernel_grad(layer, in, d_out, f, kh, kw, ic);
+                    real_t grad_k = conv_kernel_grad(layer, in, d_out, f, kh, kw, ic); // loss of one single float 
                     size_t k_idx = tensor_idx(layer->kernels, f, kh, kw, ic);
-                    layer->kernels->data[k_idx] -= lr * grad_k;
+                    layer->kernels->data[k_idx] -= lr * grad_k; // runs once for every single float in the kernel
                 }
             }
         }

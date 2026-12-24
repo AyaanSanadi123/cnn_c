@@ -21,24 +21,29 @@
 #define TEST_IMAGES_PATH  "data/t10k-images-idx3-ubyte"
 #define TEST_LABELS_PATH  "data/t10k-labels-idx1-ubyte"
 
+// Monotonic wall-clock helper returning elapsed seconds as a double.
+// Unlike time() or clock(), CLOCK_MONOTONIC never jumps backward and stays
+// accurate even if we add multithreading later.
+static double now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
 typedef struct {
     // Block 1: Input Conv Block — (N, 28, 28, 1) -> (N, 13, 13, 8)
     Conv2D    *conv1;
     ReLU      *relu1;
     MaxPool2D *pool1;
 
-    // Block 2: Hidden Conv Block 1 — (N, 13, 13, 8) -> (N, 5, 5, 16)
+    // Block 2: Hidden Conv Block — (N, 13, 13, 8) -> (N, 5, 5, 16)
     Conv2D    *conv2;
     ReLU      *relu2;
     MaxPool2D *pool2;
 
-    // Block 3: Hidden Conv Block 2 — (N, 5, 5, 16) -> (N, 3, 3, 32)
-    Conv2D    *conv3;
-    ReLU      *relu3;
-
-    // Block 4: Classification Head — (N, 3, 3, 32) -> (N, 1, 1, 10)
+    // Block 3: Classification Head — (N, 5, 5, 16) -> (N, 1, 1, 10)
     Dense     *fc1;
-    ReLU      *relu4;
+    ReLU      *relu3;
     Dense     *fc2;
     Softmax   *softmax;
 } CNN;
@@ -58,11 +63,8 @@ void free_cnn(CNN *net) {
     free_relu(net->relu2);
     free_pool(net->pool2);
 
-    free_conv(net->conv3);
-    free_relu(net->relu3);
-
     free_dense(net->fc1);
-    free_relu(net->relu4);
+    free_relu(net->relu3);
     free_dense(net->fc2);
     free_softmax(net->softmax);
 
@@ -77,7 +79,7 @@ CNN *create_cnn(int batch_size) {
         return NULL;
     }
 
-    // Step 2: Pre-allocate all 4 blocks once upfront with exact NHWC shapes.
+    // Step 2: Pre-allocate all 3 blocks once upfront with exact NHWC shapes.
     // Block 1: (N, 28, 28, 1) -> Conv3x3 -> (N, 26, 26, 8) -> MaxPool2 -> (N, 13, 13, 8)
     net->conv1 = create_conv(batch_size, 28, 28, 1, 8, 3, 1, 0);
     net->relu1 = create_relu(batch_size, 26, 26, 8);
@@ -88,21 +90,16 @@ CNN *create_cnn(int batch_size) {
     net->relu2 = create_relu(batch_size, 11, 11, 16);
     net->pool2 = create_maxpool(batch_size, 11, 11, 16, 2, 2, 0);
 
-    // Block 3: (N, 5, 5, 16) -> Conv3x3 -> (N, 3, 3, 32)
-    net->conv3 = create_conv(batch_size, 5, 5, 16, 32, 3, 1, 0);
-    net->relu3 = create_relu(batch_size, 3, 3, 32);
-
-    // Block 4: (N, 3, 3, 32) [288 features] -> Dense(64) -> ReLU -> Dense(10) -> Softmax(10)
-    net->fc1     = create_dense(batch_size, 3, 3, 32, 64, INIT_HE);
-    net->relu4   = create_relu(batch_size, 1, 1, 64);
+    // Block 3: (N, 5, 5, 16) [400 features] -> Dense(64) -> ReLU -> Dense(10) -> Softmax(10)
+    net->fc1     = create_dense(batch_size, 5, 5, 16, 64, INIT_HE);
+    net->relu3   = create_relu(batch_size, 1, 1, 64);
     net->fc2     = create_dense(batch_size, 1, 1, 64, NUM_CLASSES, INIT_XAVIER);
     net->softmax = create_softmax(batch_size, NUM_CLASSES);
 
     // Step 3: Verify every layer allocation succeeded; clean up cleanly if any failed.
     if (net->conv1 == NULL || net->relu1 == NULL || net->pool1 == NULL ||
         net->conv2 == NULL || net->relu2 == NULL || net->pool2 == NULL ||
-        net->conv3 == NULL || net->relu3 == NULL ||
-        net->fc1 == NULL   || net->relu4 == NULL || net->fc2 == NULL ||
+        net->fc1 == NULL   || net->relu3 == NULL || net->fc2 == NULL ||
         net->softmax == NULL) {
         free_cnn(net);
         return NULL;
@@ -113,7 +110,7 @@ CNN *create_cnn(int batch_size) {
 
 void forward_batch(CNN *net, const Tensor *batch_images, const int *batch_labels,
                    real_t *out_batch_loss, int *out_batch_correct) {
-    // Step 1: Pass the input batch sequentially through all 4 blocks of the CNN.
+    // Step 1: Pass the input batch sequentially through all 3 blocks of the CNN.
     // Note: load_mnist already normalized pixel values to [-0.5, 0.5].
     Tensor *out = conv_forward(net->conv1, batch_images);
     out = relu_forward(net->relu1, out);
@@ -123,11 +120,8 @@ void forward_batch(CNN *net, const Tensor *batch_images, const int *batch_labels
     out = relu_forward(net->relu2, out);
     out = maxpool_forward(net->pool2, out);
 
-    out = conv_forward(net->conv3, out);
-    out = relu_forward(net->relu3, out);
-
     out = dense_forward(net->fc1, out);
-    out = relu_forward(net->relu4, out);
+    out = relu_forward(net->relu3, out);
     out = dense_forward(net->fc2, out);
     Tensor *probs = softmax_forward(net->softmax, out);
 
@@ -173,15 +167,12 @@ void train_batch(CNN *net, const Tensor *batch_images, const int *batch_labels,
     // Step 1: Run the forward pass to populate layer outputs and measure loss/accuracy.
     forward_batch(net, batch_images, batch_labels, out_batch_loss, out_batch_correct);
 
-    // Step 2: Backpropagate gradients in exact reverse order (Block 4 -> Block 1).
+    // Step 2: Backpropagate gradients in exact reverse order (Block 3 -> Block 1).
     // softmax_backprop computes the fused (prob - y) / N gradient w.r.t. fc2's logits.
     Tensor *grad = softmax_backprop(net->softmax, batch_labels);
     grad = dense_backprop(net->fc2, grad, lr);
-    grad = relu_backward(net->relu4, grad);
-    grad = dense_backprop(net->fc1, grad, lr);
-
     grad = relu_backward(net->relu3, grad);
-    grad = conv_backprop(net->conv3, grad, lr);
+    grad = dense_backprop(net->fc1, grad, lr);
 
     grad = maxpool_backprop(net->pool2, grad);
     grad = relu_backward(net->relu2, grad);
@@ -282,7 +273,7 @@ int main(void) {
     }
     printf("Loaded %d training images and %d test images.\n", train_ds->count, test_ds->count);
 
-    // Step 3: Initialize the 4-block CNN with all buffers pre-allocated for BATCH_SIZE.
+    // Step 3: Initialize the 3-block CNN with all buffers pre-allocated for BATCH_SIZE.
     CNN *net = create_cnn(BATCH_SIZE);
     if (net == NULL) {
         fprintf(stderr, "Error: Failed to allocate CNN.\n");
@@ -290,7 +281,7 @@ int main(void) {
         free_dataset(test_ds);
         return 1;
     }
-    printf("4-Block MNIST CNN initialized! (Batch Size = %d, Epochs = %d, LR = %.4f)\n",
+    printf("3-Block MNIST CNN initialized! (Batch Size = %d, Epochs = %d, LR = %.4f)\n",
            BATCH_SIZE, EPOCHS, LEARNING_RATE);
 
     // Step 4: Pre-allocate reusable batch buffers once for both training and testing.
@@ -306,9 +297,21 @@ int main(void) {
         return 1;
     }
 
-    // Step 5: Run the training loop followed by final evaluation on the unseen test set.
+    // Step 5: Run and time the training phase and the testing phase.
+    double train_start = now_sec();
     train_loop(net, train_ds, batch_images, batch_labels, EPOCHS, LEARNING_RATE);
+    double train_end = now_sec();
+
+    double test_start = now_sec();
     test_loop(net, test_ds, batch_images, batch_labels);
+    double test_end = now_sec();
+
+    double train_sec = train_end - train_start;
+    double test_sec  = test_end - test_start;
+    printf("\n--- Timing Summary ---\n");
+    printf("Training time: %.2f s\n", train_sec);
+    printf("Testing time:  %.2f s\n", test_sec);
+    printf("Total time:    %.2f s\n", train_sec + test_sec);
 
     // Step 6: Free all allocated memory cleanly before exiting.
     free_tensor(batch_images);

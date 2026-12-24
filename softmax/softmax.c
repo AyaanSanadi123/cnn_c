@@ -68,7 +68,7 @@ Tensor *softmax_forward(Softmax *layer, const Tensor *in) {
         }
     }
 
-    return layer->out;
+    return layer->out; // this is a tensor with the guessed probabilities per batch (N,1,1,probs)
 }
 
 Tensor *softmax_backprop(Softmax *layer, const int *targets) {

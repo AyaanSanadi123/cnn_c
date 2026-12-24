@@ -144,24 +144,34 @@ void free_dataset(Dataset *ds) {
     free(ds);
 }
 
-void shuffle_dataset(Dataset *ds) {
-    // Step 1: Guard against NULL or trivially small datasets.
-    if (ds == NULL || ds->count <= 1) {
+void shuffle_range(Dataset *ds, int start_idx, int count) {
+    // Step 1: Guard against NULL, tiny slices, or out-of-bounds ranges.
+    if (ds == NULL || count <= 1) {
+        return;
+    }
+    if (start_idx < 0 || start_idx + count > ds->count) {
         return;
     }
 
-    // Step 2: Fisher-Yates shuffle on ds->order[] only (leaving images and labels
-    // untouched in memory so they never move or go out of sync).
-    for (int i = ds->count - 1; i > 0; i--) {
+    // Step 2: Fisher-Yates shuffle ONLY inside ds->order[start_idx .. start_idx + count - 1],
+    // leaving images, labels, and any other slices (such as a validation split) untouched.
+    for (int i = count - 1; i > 0; i--) {
         // Combine two rand() calls because RAND_MAX is only 32767 on Windows,
         // which is smaller than MNIST's 60,000 training images.
         unsigned int r = ((unsigned int)rand() << 15) ^ (unsigned int)rand();
         int j = (int)(r % (unsigned int)(i + 1));
 
-        int temp = ds->order[i];
-        ds->order[i] = ds->order[j];
-        ds->order[j] = temp;
+        int temp = ds->order[start_idx + i];
+        ds->order[start_idx + i] = ds->order[start_idx + j];
+        ds->order[start_idx + j] = temp;
     }
+}
+
+void shuffle_dataset(Dataset *ds) {
+    if (ds == NULL) {
+        return;
+    }
+    shuffle_range(ds, 0, ds->count);
 }
 
 void get_batch(const Dataset *ds, int start_idx, int batch_size,

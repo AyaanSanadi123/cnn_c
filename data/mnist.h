@@ -13,6 +13,7 @@ typedef struct {
 Dataset *load_mnist(const char *images_path, const char *labels_path);
 void free_dataset(Dataset *ds);
 void shuffle_dataset(Dataset *ds);
+void shuffle_range(Dataset *ds, int start_idx, int count);
 void get_batch(const Dataset *ds, int start_idx, int batch_size,
                Tensor *batch_images, int *batch_labels);
 

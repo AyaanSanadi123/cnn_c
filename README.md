@@ -1,0 +1,104 @@
+# `cnn_c` — Convolutional Neural Network in Pure C
+
+A from-scratch Convolutional Neural Network built in pure C with **zero external libraries**, trained end-to-end on the full 70,000-image MNIST dataset.
+
+- **NHWC `Tensor` core:** Every activation, gradient, kernel, and bias uses a single 4D `Tensor (N, H, W, C)` representation.
+- **Zero allocations in the training loop:** Every layer pre-allocates its `out` and `d_in` buffers once at creation time.
+- **Readable, modular layers:** `Conv2D`, `ReLU`, `MaxPool2D`, `Dense`, `Softmax` (fused Cross-Entropy), and a native binary MNIST IDX loader.
+
+---
+
+## Architecture (`model-1`)
+
+3-block CNN trained with mini-batch SGD (`batch_size = 16`, `epochs = 3`, `lr = 0.005`, inputs normalized to `[-0.5, 0.5]`):
+
+| Block | Layers | Output Shape `(N, H, W, C)` | Parameters |
+| :--- | :--- | :--- | ---: |
+| **Input** | Normalized MNIST grayscale | `(16, 28, 28, 1)` | — |
+| **Block 1** | `Conv2D(8, 3×3, s=1, p=0)` → `ReLU` → `MaxPool2D(2×2, s=2)` | `(16, 13, 13, 8)` | 80 |
+| **Block 2** | `Conv2D(16, 3×3, s=1, p=0)` → `ReLU` → `MaxPool2D(2×2, s=2)` | `(16, 5, 5, 16)` | 1,168 |
+| **Block 3** | `Dense(400 → 64, He)` → `ReLU` → `Dense(64 → 10, Xavier)` → `Softmax` | `(16, 1, 1, 10)` | 26,314 |
+| **Total** | **10 layers (4 learnable)** | **`(16, 1, 1, 10)`** | **27,562** |
+
+---
+
+## Baseline Benchmarks (`model-1`)
+
+> **Hardware & Build:** 13th Gen Intel Core i5-13420H (single-threaded) · GCC 16.1.0 (MinGW-w64) · `-O3 -march=native`  
+> **Run:** 60,000 train × 3 epochs (11,250 batches of 16) · 10,000 test images · `seed = 42`
+
+### End-to-End Results
+
+| Metric | Result |
+| :--- | :--- |
+| **Test Accuracy** | **97.11%** (`9,711 / 10,000`) *(unseeded run: `97.12%`, loss `0.0956`)* |
+| **Test Loss** | **0.0905** |
+| **Training Time (3 epochs)** | **107.87 s** (`1,668.7 imgs/s` · `9.59 ms/batch`) |
+| **Testing Time (10k images)** | **1.98 s** (`5,048.2 imgs/s` · `0.198 ms/img`) |
+| **Total Time (Train + Test)** | **109.85 s** |
+
+### Per-Layer Timing Breakdown (Avg. per Batch of 16)
+
+Averaged across all **11,250** training batches (`Forward: 34.94%` · `Backprop: 64.82%` · `Batch Copy: 0.23%`):
+
+| Layer | Forward (ms) | Backprop (ms) | Total (ms) | Share of Train |
+| :--- | ---: | ---: | ---: | ---: |
+| `conv1` `(3×3, 1→8)` | 1.9089 | 2.5044 | 4.4134 | **46.03%** |
+| `relu1` `(26×26×8)` | 0.0189 | 0.1035 | 0.1224 | 1.28% |
+| `pool1` `(2×2, s=2)` | 0.1347 | 0.0322 | 0.1669 | 1.74% |
+| `conv2` `(3×3, 8→16)` | 1.0060 | 3.1869 | 4.1930 | **43.73%** |
+| `relu2` `(11×11×16)` | 0.0073 | 0.0541 | 0.0614 | 0.64% |
+| `pool2` `(2×2, s=2)` | 0.0343 | 0.0107 | 0.0450 | 0.47% |
+| `fc1` `(400→64)` | 0.2300 | 0.3103 | 0.5404 | 5.64% |
+| `relu3` `(64)` | 0.0002 | 0.0032 | 0.0034 | 0.04% |
+| `fc2` `(64→10)` | 0.0039 | 0.0084 | 0.0122 | 0.13% |
+| `softmax` `(10)` | 0.0060 | 0.0009 | 0.0070 | 0.07% |
+
+**Key takeaway:** `conv1` + `conv2` account for **89.76%** of total training time (with `conv1`/`conv2` backprop alone at **59.36%**), while `fc1` holds 93% of the model's parameters yet takes only **5.64%** of runtime.
+
+---
+
+## Quick Start
+
+### 1. Download MNIST
+Raw `.ubyte` binaries are git-ignored. Fetch and extract all 4 files into `data/`:
+
+```powershell
+# Windows (PowerShell)
+.\data\download_mnist.ps1
+```
+
+```bash
+# macOS / Linux
+bash data/download_mnist.sh
+```
+
+### 2. Compile & Run
+
+```powershell
+gcc -O3 -march=native -I. -Wall -Wextra main.c tensor/tensor.c ReLU/relu.c MaxPool2D/pool.c dense/dense.c softmax/softmax.c conv/conv.c data/mnist.c -lm -o cnn.exe
+.\cnn.exe
+```
+
+---
+
+## Project Structure
+
+```text
+cnn_c/
+├── main.c               # 3-block CNN assembly, train loop, test loop & timer
+├── tensor/              # Core NHWC Tensor struct & tensor_idx helper
+├── conv/                # Conv2D layer (He init, sliding-window forward & backprop)
+├── ReLU/                # ReLU activation layer
+├── MaxPool2D/           # MaxPool2D layer with argmax routing cache
+├── dense/               # Fully-connected layer (He / Xavier init)
+├── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
+├── data/                # Native MNIST IDX binary loader & download scripts
+└── IMPROVEMENTS.md      # Planned architecture & performance upgrades
+```
+
+---
+
+## Roadmap
+
+See **[IMPROVEMENTS.md](IMPROVEMENTS.md)** for the planned architecture and performance upgrades beyond `model-1`.

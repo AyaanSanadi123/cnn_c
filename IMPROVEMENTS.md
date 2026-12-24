@@ -1,0 +1,52 @@
+# Planned Improvements & Engineering Roadmap
+
+This document tracks architectural and performance upgrades planned after the **`model-1`** baseline.
+Core **architecture** improvements are prioritized first; **performance engineering** comes next once the architecture and test safety nets are solid.
+
+---
+
+## Architecture Improvements *(Priority 1)*
+
+1. **Dedicated Optimizer Module**
+   - Separate gradient computation (`backprop`) from parameter updates (`step`).
+   - Store explicit `d_weights` / `d_biases` buffers per learnable layer so optimizers (**SGD**, **SGD + Momentum**, **Adam**) can be swapped cleanly without modifying layer code.
+
+2. **Model Serialization (Save & Load Weights)**
+   - Add a lightweight binary checkpoint format (header + layer shapes + raw `real_t` weights/biases) to save trained models to disk and reload them for inference or resumed training.
+
+3. **Cleaner Public Model API (De-clutter `main.c`)**
+   - Introduce a generic `Layer` interface and `Network` / `Sequential` container (`network_add`, `network_forward`, `network_train_step`, `network_evaluate`).
+   - Keep `main.c` focused purely on assembling the model and running experiments rather than manually chaining every forward/backward call.
+
+4. **Multi-Dataset Evaluation & PyTorch / Keras Parity**
+   - Evaluate the engine on additional datasets (e.g., **Fashion-MNIST**, **CIFAR-10** with 3-channel RGB inputs).
+   - Benchmark convergence curves and final test accuracy directly against an identical architecture in PyTorch / Keras.
+
+5. **Hyperparameter Grid Search Engine**
+   - Build a clean sweep runner to test combinations of learning rate, batch size, filter counts, and layer depths, logging loss, accuracy, and runtime for every configuration.
+
+6. **Correctness & Developer Ergonomics**
+   - **Numerical gradient check suite:** finite-difference tests `(f(x + ε) - f(x - ε)) / (2ε)` for every layer to guarantee backprop accuracy before any refactor or optimization.
+   - **Build system & CLI flags:** add a `Makefile` / `CMakeLists.txt` and CLI arguments (`--lr`, `--batch-size`, `--epochs`, `--seed`) so experiments don't require editing and recompiling `main.c`.
+   - **Regularization & training utilities:** learning-rate decay, L2 weight decay, and optional Dropout / BatchNorm for deeper models.
+
+---
+
+## Performance Engineering *(Priority 2 — After Architecture)*
+
+1. **Dedicated Performance & Diagnostic Toolkit (Separate Directory)**
+   - Move profiling out of ad-hoc timers into a standalone module (e.g., `profiler/` or `diag/`) that tracks per-layer forward/backprop time, throughput (`images/sec`), memory footprint, and gradient health/norms to pinpoint bottlenecks before optimizing.
+
+2. **Custom Arena Allocator**
+   - Replace individual `malloc` / `calloc` calls with a contiguous, 32-byte-aligned memory arena for faster startup, zero fragmentation, instant teardown, and SIMD-friendly alignment.
+
+3. **SIMD Vectorization**
+   - Accelerate hot multiply-accumulate loops in `Conv2D` and `Dense` using AVX2 / FMA intrinsics (or restructuring inner loops for reliable GCC auto-vectorization) to process 8 `float`s per instruction.
+
+4. **Multi-Threading & Concurrency**
+   - Parallelize independent batch samples (`n`) and output filters (`f`) across CPU cores using OpenMP or pthreads.
+
+5. **Algorithmic `Conv2D` & Memory Optimizations**
+   - **`im2col` + GEMM:** convert sliding-window convolutions into cache-friendly matrix multiplications that pair naturally with SIMD.
+   - **Skip `conv1->d_in`:** avoid computing unused input gradients on the very first layer of the network.
+   - **Cache-friendly loop ordering:** reduce stride jumps and redundant index calculations inside `conv_patch_dot` and `conv_kernel_grad`.

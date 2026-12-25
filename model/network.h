@@ -44,6 +44,9 @@ typedef struct {
     // Pre-allocated reusable batch buffers (zero malloc/free inside train/test loops).
     Tensor *batch_images;
     int    *batch_labels;
+
+    // Sticky error flag: set to 1 if any net_add_* call fails (checked once after building).
+    int build_failed;
 } Network;
 
 typedef struct {
@@ -58,12 +61,12 @@ typedef struct {
 Network *create_network(int batch_size, int in_h, int in_w, int in_c);
 void free_network(Network *net);
 
-// Layer builders (auto-infer input shape from the previous layer; return 1 on success, 0 on failure)
-int net_add_conv(Network *net, int num_filters, int kernel_size, int stride, int pad);
-int net_add_relu(Network *net);
-int net_add_maxpool(Network *net, int pool_size, int stride, int pad);
-int net_add_dense(Network *net, int out_features, InitType init);
-int net_add_softmax(Network *net);
+// Layer builders (auto-infer input shape from the previous layer; set build_failed = 1 on error)
+void net_add_conv(Network *net, int num_filters, int kernel_size, int stride, int pad);
+void net_add_relu(Network *net);
+void net_add_maxpool(Network *net, int pool_size, int stride, int pad);
+void net_add_dense(Network *net, int out_features, InitType init);
+void net_add_softmax(Network *net);
 
 // Core passes
 Tensor *network_forward(Network *net, const Tensor *in);

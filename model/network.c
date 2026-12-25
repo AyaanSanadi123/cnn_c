@@ -72,17 +72,22 @@ void free_network(Network *net) {
     free(net);
 }
 
-int net_add_conv(Network *net, int num_filters, int kernel_size, int stride, int pad) {
-    // Step 1: Ensure the network exists and has room for another layer.
-    if (net == NULL || net->num_layers >= MAX_LAYERS) {
-        return 0;
+void net_add_conv(Network *net, int num_filters, int kernel_size, int stride, int pad) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
     }
 
     // Step 2: Create the Conv2D layer using the current tracked (H, W, C) shape.
     Conv2D *conv = create_conv(net->batch_size, net->cur_h, net->cur_w, net->cur_c,
                                num_filters, kernel_size, stride, pad);
     if (conv == NULL) {
-        return 0;
+        net->build_failed = 1;
+        return;
     }
 
     // Step 3: Append the layer node and update the shape tracker to conv->out's shape.
@@ -94,19 +99,23 @@ int net_add_conv(Network *net, int num_filters, int kernel_size, int stride, int
     net->cur_h = conv->out->H;
     net->cur_w = conv->out->W;
     net->cur_c = conv->out->C;
-    return 1;
 }
 
-int net_add_relu(Network *net) {
-    // Step 1: Ensure the network exists and has room for another layer.
-    if (net == NULL || net->num_layers >= MAX_LAYERS) {
-        return 0;
+void net_add_relu(Network *net) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
     }
 
     // Step 2: Create the ReLU layer with the exact current shape (ReLU preserves shape).
     ReLU *relu = create_relu(net->batch_size, net->cur_h, net->cur_w, net->cur_c);
     if (relu == NULL) {
-        return 0;
+        net->build_failed = 1;
+        return;
     }
 
     // Step 3: Append the layer node.
@@ -114,20 +123,24 @@ int net_add_relu(Network *net) {
     node->type = LAYER_RELU;
     node->data.relu = relu;
     net->num_layers += 1;
-    return 1;
 }
 
-int net_add_maxpool(Network *net, int pool_size, int stride, int pad) {
-    // Step 1: Ensure the network exists and has room for another layer.
-    if (net == NULL || net->num_layers >= MAX_LAYERS) {
-        return 0;
+void net_add_maxpool(Network *net, int pool_size, int stride, int pad) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
     }
 
     // Step 2: Create the MaxPool2D layer using the current tracked (H, W, C) shape.
     MaxPool2D *pool = create_maxpool(net->batch_size, net->cur_h, net->cur_w, net->cur_c,
                                      pool_size, stride, pad);
     if (pool == NULL) {
-        return 0;
+        net->build_failed = 1;
+        return;
     }
 
     // Step 3: Append the layer node and update the shape tracker to pool->out's shape.
@@ -139,20 +152,24 @@ int net_add_maxpool(Network *net, int pool_size, int stride, int pad) {
     net->cur_h = pool->out->H;
     net->cur_w = pool->out->W;
     net->cur_c = pool->out->C;
-    return 1;
 }
 
-int net_add_dense(Network *net, int out_features, InitType init) {
-    // Step 1: Ensure the network exists and has room for another layer.
-    if (net == NULL || net->num_layers >= MAX_LAYERS) {
-        return 0;
+void net_add_dense(Network *net, int out_features, InitType init) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
     }
 
     // Step 2: Create the Dense layer (automatically flattens cur_h * cur_w * cur_c).
     Dense *dense = create_dense(net->batch_size, net->cur_h, net->cur_w, net->cur_c,
                                 out_features, init);
     if (dense == NULL) {
-        return 0;
+        net->build_failed = 1;
+        return;
     }
 
     // Step 3: Append the layer node and update shape tracker to (1, 1, out_features).
@@ -164,19 +181,23 @@ int net_add_dense(Network *net, int out_features, InitType init) {
     net->cur_h = dense->out->H;
     net->cur_w = dense->out->W;
     net->cur_c = dense->out->C;
-    return 1;
 }
 
-int net_add_softmax(Network *net) {
-    // Step 1: Ensure the network exists and has room for another layer.
-    if (net == NULL || net->num_layers >= MAX_LAYERS) {
-        return 0;
+void net_add_softmax(Network *net) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
     }
 
     // Step 2: Create Softmax matching the current class/channel count (cur_c).
     Softmax *sm = create_softmax(net->batch_size, net->cur_c);
     if (sm == NULL) {
-        return 0;
+        net->build_failed = 1;
+        return;
     }
 
     // Step 3: Append the layer node (Softmax preserves shape (N, 1, 1, num_classes)).
@@ -184,7 +205,6 @@ int net_add_softmax(Network *net) {
     node->type = LAYER_SOFTMAX;
     node->data.softmax = sm;
     net->num_layers += 1;
-    return 1;
 }
 
 Tensor *network_forward(Network *net, const Tensor *in) {

@@ -2,8 +2,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-#include "data/mnist.h"
-#include "model/network.h"
+#include "cnn.h"
 
 #define BATCH_SIZE    16
 #define NUM_CLASSES   10
@@ -30,24 +29,23 @@ static Network *build_mnist_cnn(int batch_size) {
         return NULL;
     }
 
-    int ok = 1;
     // Block 1: Conv(8, 3x3) -> ReLU -> MaxPool(2x2)
-    ok = ok && net_add_conv(net, 8, 3, 1, 0);
-    ok = ok && net_add_relu(net);
-    ok = ok && net_add_maxpool(net, 2, 2, 0);
+    net_add_conv(net, 8, 3, 1, 0);
+    net_add_relu(net);
+    net_add_maxpool(net, 2, 2, 0);
 
     // Block 2: Conv(16, 3x3) -> ReLU -> MaxPool(2x2)
-    ok = ok && net_add_conv(net, 16, 3, 1, 0);
-    ok = ok && net_add_relu(net);
-    ok = ok && net_add_maxpool(net, 2, 2, 0);
+    net_add_conv(net, 16, 3, 1, 0);
+    net_add_relu(net);
+    net_add_maxpool(net, 2, 2, 0);
 
     // Block 3: Dense(64) -> ReLU -> Dense(10) -> Softmax
-    ok = ok && net_add_dense(net, 64, INIT_HE);
-    ok = ok && net_add_relu(net);
-    ok = ok && net_add_dense(net, NUM_CLASSES, INIT_XAVIER);
-    ok = ok && net_add_softmax(net);
+    net_add_dense(net, 64, INIT_HE);
+    net_add_relu(net);
+    net_add_dense(net, NUM_CLASSES, INIT_XAVIER);
+    net_add_softmax(net);
 
-    if (ok == 0) {
+    if (net->build_failed == 1) {
         free_network(net);
         return NULL;
     }

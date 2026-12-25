@@ -2,6 +2,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Private definition of Dataset — completely hidden from external callers.
+// Every field here is guaranteed by our Data Layer loaders to be valid NHWC data.
+struct Dataset {
+    Tensor *images;      // shape: (count, H, W, C) in NHWC layout, normalized to [-0.5, 0.5]
+    int    *labels;      // array of length count (integer class IDs: 0 .. num_classes - 1)
+    int    *order;       // shuffled index map [0..count-1] so shuffling is instant
+    int     count;       // total number of samples in this dataset
+    int     num_classes; // inferred as (max_label + 1) while loading labels
+};
+
 // File-local helper: reads a 4-byte big-endian integer from a binary IDX file.
 // IDX headers store the most-significant byte first, while x86/ARM CPUs are
 // little-endian, so we assemble the 4 bytes explicitly in big-endian order.
@@ -17,6 +27,24 @@ static int read_be32(FILE *fp, int *out) {
          | ((int)b[2] << 8)
          | ((int)b[3]);
     return 1;
+}
+
+// File-local helper: unpacks one raw HWC (interleaved) uint8 image into slot n
+// of our canonical NHWC Tensor, normalizing each pixel from [0, 255] to [-0.5, 0.5].
+// Future format-specific loaders whose spec is planar CHW (such as CIFAR-10 .bin)
+// will use a sibling unpack_nchw_image(...) helper right alongside this one.
+static void unpack_nhwc_image(const unsigned char *raw_img, Tensor *dst,
+                              int n, int H, int W, int C) {
+    for (int h = 0; h < H; h++) {
+        for (int w = 0; w < W; w++) {
+            for (int c = 0; c < C; c++) {
+                size_t raw_pos = ((size_t)h * (size_t)W + (size_t)w) * (size_t)C + (size_t)c;
+                unsigned char pixel = raw_img[raw_pos];
+                size_t dst_idx = tensor_idx(dst, n, h, w, c);
+                dst->data[dst_idx] = ((real_t)pixel / 255.0f) - 0.5f;
+            }
+        }
+    }
 }
 
 Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
@@ -35,7 +63,7 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
         return NULL;
     }
 
-    // Step 2: Read and decode the image header.
+    // Step 2: Read and decode the image header according to the definite IDX contract.
     // IDX magic 2051 (0x0803) = 3D uint8 (N, H, W)       -> grayscale, C = 1.
     // IDX magic 2052 (0x0804) = 4D uint8 (N, H, W, C)    -> multi-channel NHWC.
     int img_magic = 0, num_images = 0, rows = 0, cols = 0, channels = 1;
@@ -95,7 +123,7 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
         return NULL;
     }
 
-    // Step 4: Validate dimensions, enforce NHWC sanity, and verify file sizes match.
+    // Step 4: Validate dimensions and verify both file sizes match their headers exactly.
     if (num_images <= 0 || rows <= 0 || cols <= 0 || channels <= 0) {
         fprintf(stderr, "Invalid IDX dimensions: (%d, %d, %d, %d).\n",
                 num_images, rows, cols, channels);
@@ -107,15 +135,6 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
     if (num_images != num_labels) {
         fprintf(stderr, "Image count (%d) does not match label count (%d).\n",
                 num_images, num_labels);
-        fclose(img_fp);
-        fclose(lbl_fp);
-        return NULL;
-    }
-
-    if (img_magic == 2052 && rows <= 4 && cols > 4 && channels > 4) {
-        fprintf(stderr,
-                "Error: Image shape (%d, %d, %d, %d) looks like NCHW, but cnn_c currently expects NHWC (N, H, W, C).\n",
-                num_images, rows, cols, channels);
         fclose(img_fp);
         fclose(lbl_fp);
         return NULL;
@@ -149,7 +168,7 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
         return NULL;
     }
 
-    // Step 5: Allocate the Dataset struct and its buffers (images, labels, order).
+    // Step 5: Allocate the private Dataset struct and its buffers (images, labels, order).
     Dataset *ds = calloc(1, sizeof(Dataset));
     if (ds == NULL) {
         fclose(img_fp);
@@ -169,8 +188,8 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
         return NULL;
     }
 
-    // Step 6: Read every image's raw 0..255 bytes in NHWC order, normalize each
-    // pixel to [-0.5, 0.5], and store it via explicit tensor_idx(...) indexing.
+    // Step 6: Read each image into a temporary 1-image buffer and unpack it into
+    // ds->images in canonical NHWC layout.
     unsigned char *raw_img = malloc(bytes_per_img);
     if (raw_img == NULL) {
         free_dataset(ds);
@@ -189,16 +208,7 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
             return NULL;
         }
 
-        for (int h = 0; h < rows; h++) {
-            for (int w = 0; w < cols; w++) {
-                for (int c = 0; c < channels; c++) {
-                    size_t raw_pos = ((size_t)h * (size_t)cols + (size_t)w) * (size_t)channels + (size_t)c;
-                    unsigned char pixel = raw_img[raw_pos];
-                    size_t idx = tensor_idx(ds->images, n, h, w, c);
-                    ds->images->data[idx] = ((real_t)pixel / 255.0f) - 0.5f;
-                }
-            }
-        }
+        unpack_nhwc_image(raw_img, ds->images, n, rows, cols, channels);
     }
     free(raw_img);
 
@@ -246,7 +256,7 @@ Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
 
     ds->num_classes = max_label + 1;
 
-    // Step 8: Close both files and return the loaded Dataset.
+    // Step 8: Close both files and return the validated, opaque Dataset handle.
     fclose(img_fp);
     fclose(lbl_fp);
     return ds;
@@ -265,6 +275,41 @@ void free_dataset(Dataset *ds) {
 
     // Step 3: Free the Dataset struct itself.
     free(ds);
+}
+
+int dataset_count(const Dataset *ds) {
+    if (ds == NULL) {
+        return 0;
+    }
+    return ds->count;
+}
+
+int dataset_height(const Dataset *ds) {
+    if (ds == NULL || ds->images == NULL) {
+        return 0;
+    }
+    return ds->images->H;
+}
+
+int dataset_width(const Dataset *ds) {
+    if (ds == NULL || ds->images == NULL) {
+        return 0;
+    }
+    return ds->images->W;
+}
+
+int dataset_channels(const Dataset *ds) {
+    if (ds == NULL || ds->images == NULL) {
+        return 0;
+    }
+    return ds->images->C;
+}
+
+int dataset_num_classes(const Dataset *ds) {
+    if (ds == NULL) {
+        return 0;
+    }
+    return ds->num_classes;
 }
 
 void shuffle_range(Dataset *ds, int start_idx, int count) {
@@ -299,12 +344,20 @@ void shuffle_dataset(Dataset *ds) {
 
 void get_batch(const Dataset *ds, int start_idx, int batch_size,
                Tensor *batch_images, int *batch_labels) {
-    // Step 1: Grab the spatial dimensions of each image in the dataset.
+    // Step 1: Validate pointers and slice bounds so callers cannot read out of range.
+    if (ds == NULL || batch_images == NULL || batch_labels == NULL) {
+        return;
+    }
+    if (start_idx < 0 || batch_size <= 0 || start_idx + batch_size > ds->count) {
+        return;
+    }
+
+    // Step 2: Grab the spatial dimensions of each image in the dataset.
     int H = ds->images->H;
     int W = ds->images->W;
     int C = ds->images->C;
 
-    // Step 2: Fill each slot b in the batch by looking up the shuffled index order[].
+    // Step 3: Fill each slot b in the batch by looking up the shuffled index order[].
     for (int b = 0; b < batch_size; b++) {
         int sample_idx = ds->order[start_idx + b];
 

@@ -305,8 +305,72 @@ static void score_batch(const Tensor *probs, const int *batch_labels,
     *out_correct = correct_count;
 }
 
+// File-local entry gate: validates once per epoch/evaluation that the Dataset's
+// shape, class range, and requested slice match what this Network was built for.
+// Returns 1 if valid, 0 if incompatible.
+static int network_validate_dataset(const Network *net, const Dataset *ds,
+                                    int start_idx, int sample_count) {
+    // Step 1: Verify both handles are valid and the network finished building cleanly.
+    if (net == NULL || net->build_failed == 1 || net->num_layers <= 0) {
+        fprintf(stderr, "Network error: cannot run on a NULL, empty, or failed Network.\n");
+        return 0;
+    }
+    if (ds == NULL) {
+        fprintf(stderr, "Network error: Dataset pointer is NULL.\n");
+        return 0;
+    }
+
+    // Step 2: Verify the final layer is Softmax so probabilities and class count exist.
+    const LayerNode *last = &net->layers[net->num_layers - 1];
+    if (last->type != LAYER_SOFTMAX) {
+        fprintf(stderr, "Network error: final layer must be Softmax for training/evaluation.\n");
+        return 0;
+    }
+    int net_classes = last->data.softmax->out->C;
+
+    // Step 3: Verify Dataset image dimensions (H, W, C) match the Network's input shape.
+    int ds_h = dataset_height(ds);
+    int ds_w = dataset_width(ds);
+    int ds_c = dataset_channels(ds);
+
+    if (ds_h != net->batch_images->H ||
+        ds_w != net->batch_images->W ||
+        ds_c != net->batch_images->C) {
+        fprintf(stderr,
+                "Network error: Dataset image shape (%d, %d, %d) does not match Network input (%d, %d, %d).\n",
+                ds_h, ds_w, ds_c,
+                net->batch_images->H, net->batch_images->W, net->batch_images->C);
+        return 0;
+    }
+
+    // Step 4: Verify all dataset class labels fit within the Network's output classes.
+    int ds_classes = dataset_num_classes(ds);
+    if (ds_classes <= 0 || ds_classes > net_classes) {
+        fprintf(stderr,
+                "Network error: Dataset requires %d classes, but Network outputs %d classes.\n",
+                ds_classes, net_classes);
+        return 0;
+    }
+
+    // Step 5: Verify the requested sample slice lies within [0, dataset_count(ds)].
+    int total_samples = dataset_count(ds);
+    if (start_idx < 0 || sample_count <= 0 || start_idx + sample_count > total_samples) {
+        fprintf(stderr,
+                "Network error: Invalid dataset slice [%d .. %d) for dataset of size %d.\n",
+                start_idx, start_idx + sample_count, total_samples);
+        return 0;
+    }
+
+    return 1;
+}
+
 int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_count,
                         real_t lr, int log_every_steps) {
+    // Step 0: Run the entry gate check once before touching any batches.
+    if (network_validate_dataset(net, ds, start_idx, sample_count) == 0) {
+        return 0;
+    }
+
     // Step 1: Shuffle ONLY the training slice [start_idx .. start_idx + sample_count - 1]
     // so any validation split elsewhere in ds->order[] stays completely untouched.
     shuffle_range(ds, start_idx, sample_count);
@@ -357,6 +421,17 @@ int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_cou
 
 EvalMetrics network_evaluate(Network *net, const Dataset *ds,
                              int start_idx, int sample_count) {
+    // Step 0: Run the entry gate check once before touching any batches.
+    if (network_validate_dataset(net, ds, start_idx, sample_count) == 0) {
+        EvalMetrics err;
+        err.loss = 999.0f;
+        err.accuracy = 0.0f;
+        err.correct = 0;
+        err.total = 0;
+        err.diverged = 1;
+        return err;
+    }
+
     // Step 1: Compute how many full batches fit in the requested slice.
     int batch_size = net->batch_size;
     int num_batches = sample_count / batch_size;

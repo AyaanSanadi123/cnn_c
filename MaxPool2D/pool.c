@@ -72,7 +72,7 @@ Tensor* maxpool_forward( MaxPool2D* pool,const Tensor* in){
      for (int n = 0; n < N; n++) {
         for (int oh = 0; oh < H_out; oh++) {
             for (int ow = 0; ow < W_out; ow++) {
-                for (int c = 0; c < C; c++) { // for mnist channel is 1,but system must be able to handle rgb
+                for (int c = 0; c < C; c++) { // 1 for grayscale, 3 for RGB
                     // best index in the pool 
                     size_t best_idx = find_window_max(pool, in, n, oh, ow, c);
                     size_t out_idx = tensor_idx(pool->out, n, oh, ow, c);

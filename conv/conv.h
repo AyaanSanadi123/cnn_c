@@ -9,7 +9,7 @@ typedef struct {
     int stride;
     int pad;
 
-    Tensor *kernels;       // shape: (num_filters, kernel_size, kernel_size, in_C) in_C is the color channel, mnist = 1, for rgb = 3
+    Tensor *kernels;       // shape: (num_filters, kernel_size, kernel_size, in_C) -> 1 for grayscale, 3 for RGB
     Tensor *biases;        // shape: (1, 1, 1, num_filters) one bias weight per filter
 
     Tensor *out;           // shape: (N, H_out, W_out, num_filters)

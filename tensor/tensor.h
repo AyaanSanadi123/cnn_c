@@ -11,7 +11,7 @@ typedef struct {
     int N; // batch size 
     int H; // height
     int W; // width
-    int C; // channels -> for mnist is 1 for rgb is 3
+    int C; // channels -> 1 for grayscale, 3 for RGB
 } Tensor;
 
 Tensor* create_tensor(int N,int H,int W,int C);

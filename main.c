@@ -67,7 +67,8 @@ int main(void) {
         free_dataset(test_ds);
         return 1;
     }
-    printf("Loaded %d training images and %d test images.\n", train_ds->count, test_ds->count);
+    printf("Loaded %d training images and %d test images.\n",
+           dataset_count(train_ds), dataset_count(test_ds));
 
     // Step 3: Build the CNN and print its auto-inferred architecture summary.
     Network *net = build_mnist_cnn(BATCH_SIZE);
@@ -85,7 +86,7 @@ int main(void) {
         printf("--- Epoch %d / %d ---\n", epoch + 1, EPOCHS);
         fflush(stdout);
 
-        int ok = network_train_epoch(net, train_ds, 0, train_ds->count, LEARNING_RATE, 100);
+        int ok = network_train_epoch(net, train_ds, 0, dataset_count(train_ds), LEARNING_RATE, 100);
         if (ok == 0) {
             fprintf(stderr, "Training aborted early due to NaN/Inf/diverging loss.\n");
             break;
@@ -96,7 +97,7 @@ int main(void) {
     // Step 5: Evaluate on the unseen 10,000-image test set and time the test phase.
     printf("\n--- Testing the CNN ---\n");
     double test_start = now_sec();
-    EvalMetrics test = network_evaluate(net, test_ds, 0, test_ds->count);
+    EvalMetrics test = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
     double test_end = now_sec();
 
     printf("Test Loss:     %.4f\n", test.loss);

@@ -8,8 +8,11 @@ Core **architecture** improvements are prioritized first; **performance engineer
 ## Architecture Improvements *(Priority 1)*
 
 1. **Dedicated Optimizer Module**
-   - Separate gradient computation (`backprop`) from parameter updates (`step`).
-   - Store explicit `d_weights` / `d_biases` buffers per learnable layer so optimizers (**SGD**, **SGD + Momentum**, **Adam**) can be swapped cleanly without modifying layer code.
+   - **Decouple gradients from updates:** store explicit `d_kernels` / `d_weights` and `d_biases` gradient buffers inside `Conv2D` and `Dense`, add a `zero_grad` step, and remove `lr` from layer `backprop` functions so optimizers can be swapped cleanly without touching layer code.
+   - **SGD + Momentum (e.g., `momentum = 0.9`):** maintain a per-parameter velocity buffer `v` (`v = momentum * v + grad`, `w -= lr * v`) — essential for deeper architectures like AlexNet, where plain SGD struggles to converge.
+   - **L2 Weight Decay (e.g., `5e-4`):** apply weight regularization (`grad += weight_decay * w`) on kernels and dense weights (excluding biases) to prevent overfitting and keep weights well-behaved.
+   - **Learning-Rate Decay (Schedulers):** support epoch-based LR schedules (step decay, exponential decay, or cosine annealing) so training moves fast early and settles cleanly into lower-loss minima later.
+   - **Adam:** add adaptive per-parameter updates with first/second moment buffers (`m`, `v`) and bias correction (`beta1 = 0.9`, `beta2 = 0.999`, `eps = 1e-8`).
 
 2. **Model Serialization (Save & Load Weights)**
    - Add a lightweight binary checkpoint format (header + layer shapes + raw `real_t` weights/biases) to save trained models to disk and reload them for inference or resumed training.
@@ -28,7 +31,11 @@ Core **architecture** improvements are prioritized first; **performance engineer
 6. **Correctness & Developer Ergonomics**
    - **Numerical gradient check suite:** finite-difference tests `(f(x + ε) - f(x - ε)) / (2ε)` for every layer to guarantee backprop accuracy before any refactor or optimization.
    - **Build system & CLI flags:** add a `Makefile` / `CMakeLists.txt` and CLI arguments (`--lr`, `--batch-size`, `--epochs`, `--seed`) so experiments don't require editing and recompiling `main.c`.
-   - **Regularization & training utilities:** learning-rate decay, L2 weight decay, and optional Dropout / BatchNorm for deeper models.
+   - **Normalization & training utilities:** optional BatchNorm (and inference-time Conv+BN folding) for deeper models.
+
+7. **Dropout & Data Augmentation**
+   - **Dropout layer (`dropout/`):** design an inverted-dropout layer with explicit train vs. eval mode (`training = 1` randomly zeroes activations and scales by `1 / (1 - p)` with a cached mask for backprop; `training = 0` passes activations through unchanged).
+   - **Data augmentation pipeline:** design on-the-fly image transforms during batch loading (e.g., random horizontal flip, random crop/shift, small rotations, brightness/noise jitter) applied only during training to reduce overfitting on harder datasets like Fashion-MNIST and CIFAR-10.
 
 ---
 

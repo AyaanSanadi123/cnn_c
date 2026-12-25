@@ -2,7 +2,7 @@
 #define NETWORK_H
 
 #include "tensor/tensor.h"
-#include "data/mnist.h"
+#include "data/dataset.h"
 #include "conv/conv.h"
 #include "ReLU/relu.h"
 #include "MaxPool2D/pool.h"

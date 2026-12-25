@@ -91,7 +91,7 @@ bash data/download_mnist.sh
 ### 2. Compile & Run
 
 ```powershell
-gcc -O3 -march=native -I. -Wall -Wextra main.c tensor/tensor.c ReLU/relu.c MaxPool2D/pool.c dense/dense.c softmax/softmax.c conv/conv.c data/mnist.c -lm -o cnn.exe
+gcc -O3 -march=native -I. -Wall -Wextra main.c model/network.c tensor/tensor.c ReLU/relu.c MaxPool2D/pool.c dense/dense.c softmax/softmax.c conv/conv.c data/dataset.c -lm -o cnn.exe
 .\cnn.exe
 ```
 

@@ -59,8 +59,8 @@ int main(void) {
 
     // Step 2: Load the MNIST training (60,000) and test (10,000) datasets.
     printf("Loading MNIST datasets...\n");
-    Dataset *train_ds = load_mnist(TRAIN_IMAGES_PATH, TRAIN_LABELS_PATH);
-    Dataset *test_ds  = load_mnist(TEST_IMAGES_PATH, TEST_LABELS_PATH);
+    Dataset *train_ds = load_idx_dataset(TRAIN_IMAGES_PATH, TRAIN_LABELS_PATH);
+    Dataset *test_ds  = load_idx_dataset(TEST_IMAGES_PATH, TEST_LABELS_PATH);
     if (train_ds == NULL || test_ds == NULL) {
         fprintf(stderr, "Error: Failed to load MNIST dataset files.\n");
         free_dataset(train_ds);

@@ -1,6 +1,8 @@
 #include "network.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
 #include <math.h>
 
 // Loss threshold above which a training batch is treated as diverged (e.g. too-high LR).
@@ -458,4 +460,263 @@ void network_summary(const Network *net) {
     }
 
     printf("Total learnable parameters: %zu\n\n", total_params);
+}
+
+#define CNN_MAGIC   "CNNC"
+#define CNN_VERSION 1
+
+static int write_tensor_data(FILE *fp, const Tensor *t) {
+    size_t count = (size_t)t->N * (size_t)t->H * (size_t)t->W * (size_t)t->C;
+    if (fwrite(t->data, sizeof(real_t), count, fp) != count) {
+        return 0;
+    }
+    return 1;
+}
+
+static int read_tensor_data(FILE *fp, Tensor *t) {
+    size_t count = (size_t)t->N * (size_t)t->H * (size_t)t->W * (size_t)t->C;
+    if (fread(t->data, sizeof(real_t), count, fp) != count) {
+        return 0;
+    }
+    return 1;
+}
+
+int network_save(const Network *net, const char *path) {
+    // Step 1: Validate inputs and open the output file in binary write mode.
+    if (net == NULL || path == NULL || net->build_failed == 1) {
+        return 0;
+    }
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) {
+        return 0;
+    }
+
+    // Step 2: Write file header (magic, version, real_t size, input shape, layer count).
+    uint32_t version   = CNN_VERSION;
+    uint32_t real_size = (uint32_t)sizeof(real_t);
+    int32_t in_h       = net->batch_images->H;
+    int32_t in_w       = net->batch_images->W;
+    int32_t in_c       = net->batch_images->C;
+    int32_t num_layers = net->num_layers;
+
+    if (fwrite(CNN_MAGIC, 1, 4, fp) != 4 ||
+        fwrite(&version, sizeof(uint32_t), 1, fp) != 1 ||
+        fwrite(&real_size, sizeof(uint32_t), 1, fp) != 1 ||
+        fwrite(&in_h, sizeof(int32_t), 1, fp) != 1 ||
+        fwrite(&in_w, sizeof(int32_t), 1, fp) != 1 ||
+        fwrite(&in_c, sizeof(int32_t), 1, fp) != 1 ||
+        fwrite(&num_layers, sizeof(int32_t), 1, fp) != 1) {
+        fclose(fp);
+        return 0;
+    }
+
+    // Step 3: Serialize each layer's type, hyperparameters, and learnable weights.
+    for (int i = 0; i < net->num_layers; i++) {
+        const LayerNode *node = &net->layers[i];
+        int32_t type = (int32_t)node->type;
+        if (fwrite(&type, sizeof(int32_t), 1, fp) != 1) {
+            fclose(fp);
+            return 0;
+        }
+
+        if (node->type == LAYER_CONV) {
+            Conv2D *c = node->data.conv;
+            int32_t params[4] = { c->num_filters, c->kernel_size, c->stride, c->pad };
+            if (fwrite(params, sizeof(int32_t), 4, fp) != 4 ||
+                write_tensor_data(fp, c->kernels) == 0 ||
+                write_tensor_data(fp, c->biases) == 0) {
+                fclose(fp);
+                return 0;
+            }
+        } else if (node->type == LAYER_MAXPOOL) {
+            MaxPool2D *p = node->data.pool;
+            int32_t params[3] = { p->pool_size, p->stride, p->pad };
+            if (fwrite(params, sizeof(int32_t), 3, fp) != 3) {
+                fclose(fp);
+                return 0;
+            }
+        } else if (node->type == LAYER_DENSE) {
+            Dense *d = node->data.dense;
+            int32_t out_features = d->out_features;
+            if (fwrite(&out_features, sizeof(int32_t), 1, fp) != 1 ||
+                write_tensor_data(fp, d->weights) == 0 ||
+                write_tensor_data(fp, d->biases) == 0) {
+                fclose(fp);
+                return 0;
+            }
+        }
+    }
+
+    // Step 4: Close the file and report success.
+    fclose(fp);
+    return 1;
+}
+
+Network *network_load(const char *path, int batch_size) {
+    // Step 1: Validate arguments and open the checkpoint file.
+    if (path == NULL || batch_size <= 0) {
+        return NULL;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return NULL;
+    }
+
+    // Step 2: Read and validate the file header.
+    char magic[4];
+    uint32_t version = 0;
+    uint32_t real_size = 0;
+    int32_t in_h = 0, in_w = 0, in_c = 0, num_layers = 0;
+
+    if (fread(magic, 1, 4, fp) != 4 ||
+        fread(&version, sizeof(uint32_t), 1, fp) != 1 ||
+        fread(&real_size, sizeof(uint32_t), 1, fp) != 1 ||
+        fread(&in_h, sizeof(int32_t), 1, fp) != 1 ||
+        fread(&in_w, sizeof(int32_t), 1, fp) != 1 ||
+        fread(&in_c, sizeof(int32_t), 1, fp) != 1 ||
+        fread(&num_layers, sizeof(int32_t), 1, fp) != 1) {
+        fclose(fp);
+        return NULL;
+    }
+
+    if (memcmp(magic, CNN_MAGIC, 4) != 0 ||
+        version != CNN_VERSION ||
+        real_size != sizeof(real_t) ||
+        num_layers <= 0 || num_layers > MAX_LAYERS) {
+        fclose(fp);
+        return NULL;
+    }
+
+    // Step 3: Allocate the Network with the caller's batch_size and saved input shape.
+    Network *net = create_network(batch_size, in_h, in_w, in_c);
+    if (net == NULL) {
+        fclose(fp);
+        return NULL;
+    }
+
+    // Step 4: Reconstruct each layer and load its saved weights/biases.
+    for (int i = 0; i < num_layers; i++) {
+        int32_t type = 0;
+        if (fread(&type, sizeof(int32_t), 1, fp) != 1) {
+            free_network(net);
+            fclose(fp);
+            return NULL;
+        }
+
+        if (type == LAYER_CONV) {
+            int32_t params[4];
+            if (fread(params, sizeof(int32_t), 4, fp) != 4) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+            net_add_conv(net, params[0], params[1], params[2], params[3]);
+            if (net->build_failed == 1) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+            Conv2D *c = net->layers[net->num_layers - 1].data.conv;
+            if (read_tensor_data(fp, c->kernels) == 0 ||
+                read_tensor_data(fp, c->biases) == 0) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+        } else if (type == LAYER_MAXPOOL) {
+            int32_t params[3];
+            if (fread(params, sizeof(int32_t), 3, fp) != 3) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+            net_add_maxpool(net, params[0], params[1], params[2]);
+        } else if (type == LAYER_DENSE) {
+            int32_t out_features = 0;
+            if (fread(&out_features, sizeof(int32_t), 1, fp) != 1) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+            net_add_dense(net, out_features, INIT_XAVIER);
+            if (net->build_failed == 1) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+            Dense *d = net->layers[net->num_layers - 1].data.dense;
+            if (read_tensor_data(fp, d->weights) == 0 ||
+                read_tensor_data(fp, d->biases) == 0) {
+                free_network(net);
+                fclose(fp);
+                return NULL;
+            }
+        } else if (type == LAYER_RELU) {
+            net_add_relu(net);
+        } else if (type == LAYER_SOFTMAX) {
+            net_add_softmax(net);
+        } else {
+            free_network(net);
+            fclose(fp);
+            return NULL;
+        }
+
+        if (net->build_failed == 1) {
+            free_network(net);
+            fclose(fp);
+            return NULL;
+        }
+    }
+
+    // Step 5: Close the file and return the ready-to-use Network.
+    fclose(fp);
+    return net;
+}
+
+int network_predict_one(Network *net, const real_t *pixels, real_t *out_probs) {
+    // Step 1: Validate inputs (expects a network loaded with batch_size = 1).
+    if (net == NULL || pixels == NULL || net->batch_size != 1) {
+        return -1;
+    }
+
+    // Step 2: Copy the input pixels into net->batch_images.
+    int H = net->batch_images->H;
+    int W = net->batch_images->W;
+    int C = net->batch_images->C;
+    size_t src = 0;
+    for (int h = 0; h < H; h++) {
+        for (int w = 0; w < W; w++) {
+            for (int c = 0; c < C; c++) {
+                size_t dst = tensor_idx(net->batch_images, 0, h, w, c);
+                net->batch_images->data[dst] = pixels[src];
+                src += 1;
+            }
+        }
+    }
+
+    // Step 3: Run forward pass to get Softmax probabilities of shape (1, 1, 1, num_classes).
+    Tensor *probs = network_forward(net, net->batch_images);
+    if (probs == NULL) {
+        return -1;
+    }
+
+    // Step 4: Find argmax and optionally copy all class probabilities out.
+    int pred = 0;
+    real_t max_prob = probs->data[tensor_idx(probs, 0, 0, 0, 0)];
+    if (out_probs != NULL) {
+        out_probs[0] = max_prob;
+    }
+
+    for (int c = 1; c < probs->C; c++) {
+        real_t p = probs->data[tensor_idx(probs, 0, 0, 0, c)];
+        if (out_probs != NULL) {
+            out_probs[c] = p;
+        }
+        if (p > max_prob) {
+            max_prob = p;
+            pred = c;
+        }
+    }
+
+    return pred;
 }

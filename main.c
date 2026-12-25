@@ -13,6 +13,7 @@
 #define TRAIN_LABELS_PATH "data/train-labels-idx1-ubyte"
 #define TEST_IMAGES_PATH  "data/t10k-images-idx3-ubyte"
 #define TEST_LABELS_PATH  "data/t10k-labels-idx1-ubyte"
+#define MODEL_SAVE_PATH   "mnist_cnn.bin"
 
 // Monotonic wall-clock helper returning elapsed seconds as a double.
 static double now_sec(void) {
@@ -109,7 +110,23 @@ int main(void) {
     printf("Testing time:  %.2f s\n", test_sec);
     printf("Total time:    %.2f s\n", train_sec + test_sec);
 
-    // Step 6: Free all allocated memory cleanly before exiting.
+    // Step 6: Save the trained model to disk and verify reloading it.
+    if (network_save(net, MODEL_SAVE_PATH) == 1) {
+        printf("\nSaved trained model to %s\n", MODEL_SAVE_PATH);
+        Network *reloaded = network_load(MODEL_SAVE_PATH, BATCH_SIZE);
+        if (reloaded != NULL) {
+            EvalMetrics reload_test = network_evaluate(reloaded, test_ds, 0, test_ds->count);
+            printf("Reloaded Model Test Accuracy: %.2f%% (%d / %d)\n",
+                   reload_test.accuracy, reload_test.correct, reload_test.total);
+            free_network(reloaded);
+        } else {
+            fprintf(stderr, "Error: Failed to reload model from %s\n", MODEL_SAVE_PATH);
+        }
+    } else {
+        fprintf(stderr, "Error: Failed to save model to %s\n", MODEL_SAVE_PATH);
+    }
+
+    // Step 7: Free all allocated memory cleanly before exiting.
     free_network(net);
     free_dataset(train_ds);
     free_dataset(test_ds);

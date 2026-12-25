@@ -82,4 +82,12 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
 // Diagnostic helper: prints every layer's output shape and parameter count
 void network_summary(const Network *net);
 
+// Serialization (returns 1 on success, 0 on error)
+int network_save(const Network *net, const char *path);
+Network *network_load(const char *path, int batch_size);
+
+// Single-sample inference (expects network loaded with batch_size = 1).
+// Returns predicted class index, or -1 on error.
+int network_predict_one(Network *net, const real_t *pixels, real_t *out_probs);
+
 #endif

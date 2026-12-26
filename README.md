@@ -1,10 +1,10 @@
 # `cnn_c` — Convolutional Neural Network in Pure C
 
-A from-scratch Convolutional Neural Network built in pure C with **zero external libraries**, trained end-to-end on the full 70,000-image MNIST dataset.
+A from-scratch, dataset-agnostic Convolutional Neural Network engine built in pure C with **zero external libraries**, validated against PyTorch on both **MNIST** (`28×28×1` grayscale) and **CIFAR-10** (`32×32×3` RGB).
 
 - **NHWC `Tensor` core:** Every activation, gradient, kernel, and bias uses a single 4D `Tensor (N, H, W, C)` representation.
 - **Zero allocations in the training loop:** Every layer pre-allocates its `out` and `d_in` buffers once at creation time.
-- **Readable, modular layers:** `Conv2D`, `ReLU`, `MaxPool2D`, `Dense`, `Softmax` (fused Cross-Entropy), and a native binary MNIST IDX loader.
+- **Single umbrella API (`#include "cnn.h"`):** Sequential `Network` builder with auto-shape inference (`Conv2D`, `ReLU`, `MaxPool2D`, `Dense`, fused `Softmax` + Cross-Entropy) and an opaque `.cnnd` Data Layer gatekeeper (`Dataset` / `Sample`).
 
 ---
 
@@ -73,6 +73,23 @@ Averaged across all **11,250** training batches (`Forward: 34.94%` · `Backprop:
 
 ---
 
+## RGB Benchmark: CIFAR-10 (`32×32×3`, 10 Classes)
+
+Same 3-block CNN auto-configured from `data/cifar10_train.cnnd` with zero engine changes (`38,970` params: `Conv(8)` → `Pool` → `Conv(16)` → `Pool` → `Dense(576→64)` → `Dense(64→10)` · `SGD(lr=0.01)` · `batch_size=16` · `epochs=3` · `[-0.5, 0.5]` RGB) on the same `i5-13420H` CPU:
+
+| Setup | Threads | Test Acc | Test Loss | Train Time (3 ep) | Test Time (10k) |
+| :--- | :---: | ---: | ---: | ---: | ---: |
+| **`cnn_c` (`test_cifar_10.c`, pure C)** | 1 | **54.27%** | **1.2818** | 170.61 s | 3.65 s |
+| PyTorch (`datasets.CIFAR10` + DataLoader) | 1 | 53.56% | 1.2995 | 43.73 s | 2.02 s |
+| PyTorch (`datasets.CIFAR10` + DataLoader) | 8 (default) | 53.47% | 1.3022 | 45.90 s | 2.09 s |
+| PyTorch (Preloaded `TensorDataset`) | 1 | 53.56% | 1.2995 | 28.46 s | 1.05 s |
+| PyTorch (Preloaded `TensorDataset`) | 8 (default) | 53.47% | 1.3022 | 22.65 s | 0.68 s |
+
+- **RGB numerical parity:** `cnn_c` (`54.27%` / `1.2818` loss) matches PyTorch (`53.56%` / `1.2995` loss) across 3-channel color images, verifying multi-channel `Conv2D` (`in_C = 3`) and `.cnnd` `CHW → NHWC` packing end-to-end.
+- **Data engine throughput (`tests/test_data.c`, 149/149 checks):** Loads 10,000 RGB `32×32×3` `.cnnd` images in **0.118 s** (`249.6 MB/s` · `85,094 imgs/s`) and shuffles + streams batches (`batch=32`) in **0.076 s** (`131,214 imgs/s`).
+
+---
+
 ## Quick Start
 
 ### 1. Download & Pack Dataset into `.cnnd`
@@ -107,14 +124,18 @@ gcc -O3 -march=native -I. -Wall -Wextra main.c model/network.c tensor/tensor.c R
 
 ```text
 cnn_c/
-├── main.c               # 3-block CNN assembly, train loop, test loop & timer
-├── tensor/              # Core NHWC Tensor struct & tensor_idx helper
+├── cnn.h                # Single public umbrella header
+├── main.c               # Dataset-agnostic 3-block CNN trainer & evaluator
+├── test_cifar_10.c      # Standalone RGB CIFAR-10 verification harness
+├── model/               # Sequential Network container, auto-shape tracking & entry gate
+├── tensor/              # Core NHWC Tensor struct & inline tensor_idx helper
 ├── conv/                # Conv2D layer (He init, sliding-window forward & backprop)
 ├── ReLU/                # ReLU activation layer
 ├── MaxPool2D/           # MaxPool2D layer with argmax routing cache
 ├── dense/               # Fully-connected layer (He / Xavier init)
 ├── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
 ├── data/                # Opaque Dataset/Sample gatekeeper, .cnnd loader, pack_cnnd.py & CNND_SPEC.md
+├── tests/               # Standalone C & Python test suites (149 C checks + encapsulation tests)
 └── IMPROVEMENTS.md      # Planned architecture & performance upgrades
 ```
 

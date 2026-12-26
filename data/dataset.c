@@ -4,6 +4,15 @@
 #include <stdint.h>
 
 // ===========================================================================
+// CNND v1 Binary Format Constants (see data/CNND_SPEC.md)
+// ===========================================================================
+
+#define CNND_HEADER_BYTES  32
+#define CNND_VERSION       1
+#define CNND_LAYOUT_NHWC   0
+#define CNND_PIXEL_UINT8   0
+
+// ===========================================================================
 // Private Struct Definitions (hidden from all external callers)
 // ===========================================================================
 
@@ -12,7 +21,9 @@ struct Dataset {
     int    *labels;      // array of length count (integer class IDs: 0 .. num_classes - 1)
     int    *order;       // shuffled index map [0..count-1] so shuffling is instant
     int     count;       // total number of samples in this dataset
-    int     num_classes; // inferred as (max_label + 1) while loading labels
+    int     num_classes; // number of distinct classes declared in the .cnnd header
+    char   *names_buf;   // single flat buffer holding NUL-terminated class names (or NULL)
+    char  **class_names; // array of num_classes pointers into names_buf (or NULL)
 };
 
 struct Sample {
@@ -20,18 +31,13 @@ struct Sample {
 };
 
 typedef struct {
-    int  num_images;
-    int  rows;
-    int  cols;
-    int  channels;
-    long header_bytes;
-} IdxImageHeader;
-
-typedef struct {
-    int    magic;
-    int    num_labels;
-    size_t label_bytes;
-} IdxLabelHeader;
+    int num_images;
+    int rows;
+    int cols;
+    int channels;
+    int num_classes;
+    int class_names_bytes;
+} CnndHeader;
 
 // ===========================================================================
 // Shared Core Gatekeeper Helpers (used identically by Training & Prediction)
@@ -87,10 +93,10 @@ static void unpack_nhwc_to_tensor(const unsigned char *raw_img, Tensor *dst,
 }
 
 // ===========================================================================
-// IDX Binary Format Parsing Helpers (private to data/dataset.c)
+// CNND Binary Format Parsing Helpers (private to data/dataset.c)
 // ===========================================================================
 
-// Reads a 4-byte big-endian integer from a binary file.
+// Reads a 4-byte big-endian signed integer from a binary file without signed-shift UB.
 // Returns 1 on success, 0 on read failure.
 static int read_be32(FILE *fp, int *out) {
     unsigned char b[4];
@@ -98,101 +104,215 @@ static int read_be32(FILE *fp, int *out) {
         return 0;
     }
 
-    *out = ((int)b[0] << 24)
-         | ((int)b[1] << 16)
-         | ((int)b[2] << 8)
-         | ((int)b[3]);
+    uint32_t u = ((uint32_t)b[0] << 24)
+               | ((uint32_t)b[1] << 16)
+               | ((uint32_t)b[2] << 8)
+               | ((uint32_t)b[3]);
+    *out = (int)u;
     return 1;
 }
 
 // Verifies the file's total byte size matches expected_bytes, then rewinds
 // to data_offset so the caller can immediately read the payload.
-static int verify_file_size(FILE *fp, long data_offset, size_t expected_bytes,
-                            const char *label) {
-    fseek(fp, 0, SEEK_END);
-    long actual_bytes = ftell(fp);
-    fseek(fp, data_offset, SEEK_SET);
+static int verify_file_size(FILE *fp, long data_offset, size_t expected_bytes) {
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fprintf(stderr, "CNND error: failed to seek to end of file.\n");
+        return 0;
+    }
 
-    if (actual_bytes >= 0 && (size_t)actual_bytes != expected_bytes) {
-        fprintf(stderr, "%s file size mismatch: expected %zu bytes, got %ld bytes.\n",
-                label, expected_bytes, actual_bytes);
+    long actual_bytes = ftell(fp);
+    if (actual_bytes < 0) {
+        fprintf(stderr, "CNND error: failed to determine file size.\n");
+        return 0;
+    }
+
+    if (fseek(fp, data_offset, SEEK_SET) != 0) {
+        fprintf(stderr, "CNND error: failed to rewind past header.\n");
+        return 0;
+    }
+
+    if ((size_t)actual_bytes != expected_bytes) {
+        fprintf(stderr, "CNND error: file size mismatch (expected %zu bytes, got %ld bytes).\n",
+                expected_bytes, actual_bytes);
         return 0;
     }
     return 1;
 }
 
-// Parses and validates an IDX3 (2051) or IDX4-NHWC (2052) image header.
-// On success, leaves fp positioned at the first pixel byte and returns 1.
-static int parse_idx_image_header(FILE *fp, IdxImageHeader *hdr) {
-    // Step 1: Read magic number and the first 3 dimensions (N, H, W).
-    int magic = 0;
-    if (!read_be32(fp, &magic) ||
-        !read_be32(fp, &hdr->num_images) ||
+// Parses and validates the 32-byte .cnnd v1 header.
+// Strictly enforces layout == 0 (NHWC) and exact file size.
+// On success, leaves fp positioned right at byte 32 and returns 1.
+static int parse_cnnd_header(FILE *fp, CnndHeader *hdr) {
+    // Step 1: Read the first 8 control bytes (4-byte magic + 4 single-byte flags).
+    unsigned char prefix[8];
+    if (fread(prefix, 1, 8, fp) != 8) {
+        fprintf(stderr, "CNND error: failed to read 8-byte header prefix.\n");
+        return 0;
+    }
+
+    if (prefix[0] != 'C' || prefix[1] != 'N' || prefix[2] != 'N' || prefix[3] != 'D') {
+        fprintf(stderr, "CNND error: invalid magic bytes (expected 'CNND').\n");
+        return 0;
+    }
+
+    unsigned char version    = prefix[4];
+    unsigned char layout     = prefix[5];
+    unsigned char pixel_type = prefix[6];
+    unsigned char reserved   = prefix[7];
+
+    if (version != CNND_VERSION) {
+        fprintf(stderr, "CNND error: unsupported version %u (expected %d).\n",
+                (unsigned int)version, CNND_VERSION);
+        return 0;
+    }
+
+    if (layout != CNND_LAYOUT_NHWC) {
+        fprintf(stderr, "CNND error: unsupported layout %u (cnn_c strictly enforces layout 0 = NHWC).\n",
+                (unsigned int)layout);
+        return 0;
+    }
+
+    if (pixel_type != CNND_PIXEL_UINT8) {
+        fprintf(stderr, "CNND error: unsupported pixel_type %u (expected 0 = uint8).\n",
+                (unsigned int)pixel_type);
+        return 0;
+    }
+
+    if (reserved != 0) {
+        fprintf(stderr, "CNND error: non-zero reserved header byte (%u).\n",
+                (unsigned int)reserved);
+        return 0;
+    }
+
+    // Step 2: Read the 6 big-endian int32 metadata fields (24 bytes).
+    if (!read_be32(fp, &hdr->num_images) ||
         !read_be32(fp, &hdr->rows) ||
-        !read_be32(fp, &hdr->cols)) {
-        fprintf(stderr, "Failed to read IDX image header.\n");
+        !read_be32(fp, &hdr->cols) ||
+        !read_be32(fp, &hdr->channels) ||
+        !read_be32(fp, &hdr->num_classes) ||
+        !read_be32(fp, &hdr->class_names_bytes)) {
+        fprintf(stderr, "CNND error: failed to read header metadata fields.\n");
         return 0;
     }
 
-    // Step 2: Decode channel count from IDX3 (grayscale) vs IDX4 (multi-channel NHWC).
-    if (magic == 2051) {
-        hdr->channels = 1;
-        hdr->header_bytes = 16;
-    } else if (magic == 2052) {
-        if (!read_be32(fp, &hdr->channels)) {
-            fprintf(stderr, "Failed to read channel count from 4D IDX image header.\n");
-            return 0;
-        }
-        hdr->header_bytes = 20;
-    } else {
-        fprintf(stderr, "Unsupported IDX image magic %d (expected 2051 or 2052).\n", magic);
-        return 0;
-    }
-
-    // Step 3: Run shared dimension & overflow validation, then verify exact file size.
+    // Step 3: Validate positive dimensions, class count, and overflow safety.
     size_t bytes_per_img = 0;
     if (validate_image_dims(hdr->num_images, hdr->rows, hdr->cols, hdr->channels,
                             &bytes_per_img) == 0) {
-        fprintf(stderr, "Invalid IDX dimensions: (%d, %d, %d, %d).\n",
+        fprintf(stderr, "CNND error: invalid dimensions (%d, %d, %d, %d).\n",
                 hdr->num_images, hdr->rows, hdr->cols, hdr->channels);
         return 0;
     }
 
-    size_t expected_bytes = (size_t)hdr->header_bytes + (size_t)hdr->num_images * bytes_per_img;
-    return verify_file_size(fp, hdr->header_bytes, expected_bytes, "Image");
+    if (hdr->num_classes <= 0) {
+        fprintf(stderr, "CNND error: invalid num_classes (%d).\n", hdr->num_classes);
+        return 0;
+    }
+
+    if (hdr->class_names_bytes < 0) {
+        fprintf(stderr, "CNND error: invalid negative class_names_bytes (%d).\n",
+                hdr->class_names_bytes);
+        return 0;
+    }
+
+    // Step 4: Compute exact expected file size safely and verify against disk.
+    size_t pixel_bytes = (size_t)hdr->num_images * bytes_per_img;
+    size_t label_bytes = (size_t)hdr->num_images * 4;
+    size_t names_bytes = (size_t)hdr->class_names_bytes;
+
+    if (pixel_bytes > SIZE_MAX - CNND_HEADER_BYTES ||
+        label_bytes > SIZE_MAX - (CNND_HEADER_BYTES + pixel_bytes) ||
+        names_bytes > SIZE_MAX - (CNND_HEADER_BYTES + pixel_bytes + label_bytes)) {
+        fprintf(stderr, "CNND error: file size calculation overflow.\n");
+        return 0;
+    }
+
+    size_t expected_bytes = CNND_HEADER_BYTES + names_bytes + pixel_bytes + label_bytes;
+    return verify_file_size(fp, CNND_HEADER_BYTES, expected_bytes);
 }
 
-// Parses and validates an IDX1 uint8 (2049) or int32 (3073) label header.
-// On success, leaves fp positioned at the first label byte and returns 1.
-static int parse_idx_label_header(FILE *fp, IdxLabelHeader *hdr) {
-    // Step 1: Read magic number and label count.
-    if (!read_be32(fp, &hdr->magic) || !read_be32(fp, &hdr->num_labels)) {
-        fprintf(stderr, "Failed to read IDX label header.\n");
+// Reads and validates Section 2 (optional NUL-terminated class name table).
+// Allocates one flat names_buf and one pointer array class_names[num_classes].
+// Returns 1 on success, 0 on format/allocation error.
+static int read_cnnd_class_names(FILE *fp, int num_classes, int class_names_bytes,
+                                 char **out_names_buf, char ***out_class_names) {
+    *out_names_buf = NULL;
+    *out_class_names = NULL;
+
+    // Step 1: If the file contains no class names, leave both pointers NULL.
+    if (class_names_bytes == 0) {
+        return 1;
+    }
+
+    // Step 2: Read the entire flat name block in one allocation and one fread.
+    char *buf = malloc((size_t)class_names_bytes);
+    if (buf == NULL) {
         return 0;
     }
 
-    // Step 2: Decode bytes per label from magic number.
-    if (hdr->magic == 2049) {
-        hdr->label_bytes = 1;
-    } else if (hdr->magic == 3073) {
-        hdr->label_bytes = 4;
-    } else {
-        fprintf(stderr, "Unsupported IDX label magic %d (expected 2049 or 3073).\n", hdr->magic);
+    if (fread(buf, 1, (size_t)class_names_bytes, fp) != (size_t)class_names_bytes) {
+        fprintf(stderr, "CNND error: unexpected EOF reading class name table.\n");
+        free(buf);
         return 0;
     }
 
-    // Step 3: Validate positive count and verify exact file size.
-    if (hdr->num_labels <= 0) {
-        fprintf(stderr, "Invalid IDX label count: %d.\n", hdr->num_labels);
+    // Step 3: Verify the table ends with a NUL terminator so C strings cannot overrun.
+    if (buf[class_names_bytes - 1] != '\0') {
+        fprintf(stderr, "CNND error: class name table is not NUL-terminated.\n");
+        free(buf);
         return 0;
     }
 
-    size_t expected_bytes = 8 + (size_t)hdr->num_labels * hdr->label_bytes;
-    return verify_file_size(fp, 8, expected_bytes, "Label");
+    // Step 4: Index each NUL-terminated string into class_names[0 .. num_classes - 1]
+    // and verify the table contains exactly num_classes non-empty strings.
+    char **names = calloc((size_t)num_classes, sizeof(char *));
+    if (names == NULL) {
+        free(buf);
+        return 0;
+    }
+
+    int count = 0;
+    int pos = 0;
+    while (pos < class_names_bytes) {
+        if (count >= num_classes) {
+            fprintf(stderr, "CNND error: class name table has more than %d entries.\n",
+                    num_classes);
+            free(names);
+            free(buf);
+            return 0;
+        }
+
+        if (buf[pos] == '\0') {
+            fprintf(stderr, "CNND error: empty class name at index %d.\n", count);
+            free(names);
+            free(buf);
+            return 0;
+        }
+
+        names[count] = &buf[pos];
+        count += 1;
+
+        while (pos < class_names_bytes && buf[pos] != '\0') {
+            pos += 1;
+        }
+        pos += 1; // step past the NUL terminator to the start of the next string
+    }
+
+    if (count != num_classes) {
+        fprintf(stderr, "CNND error: expected %d class names, found %d.\n",
+                num_classes, count);
+        free(names);
+        free(buf);
+        return 0;
+    }
+
+    *out_names_buf = buf;
+    *out_class_names = names;
+    return 1;
 }
 
-// Reads all images described by hdr into a newly allocated canonical NHWC Tensor.
-static Tensor *read_idx_images(FILE *fp, const IdxImageHeader *hdr) {
+// Reads Section 3 (N * H * W * C raw NHWC uint8 pixels) into a canonical NHWC Tensor.
+static Tensor *read_cnnd_images(FILE *fp, const CnndHeader *hdr) {
     // Step 1: Allocate destination NHWC Tensor and a reusable 1-image raw byte buffer.
     Tensor *images = create_tensor(hdr->num_images, hdr->rows, hdr->cols, hdr->channels);
     if (images == NULL) {
@@ -206,10 +326,10 @@ static Tensor *read_idx_images(FILE *fp, const IdxImageHeader *hdr) {
         return NULL;
     }
 
-    // Step 2: Read each image and unpack it via the shared core normalizer.
+    // Step 2: Read each NHWC image and unpack it via the shared core normalizer.
     for (int n = 0; n < hdr->num_images; n++) {
         if (fread(raw_img, 1, bytes_per_img, fp) != bytes_per_img) {
-            fprintf(stderr, "Unexpected EOF reading image %d.\n", n);
+            fprintf(stderr, "CNND error: unexpected EOF reading image %d.\n", n);
             free(raw_img);
             free_tensor(images);
             return NULL;
@@ -222,49 +342,34 @@ static Tensor *read_idx_images(FILE *fp, const IdxImageHeader *hdr) {
     return images;
 }
 
-// Reads all integer labels described by hdr, validates they are non-negative,
-// and writes the inferred class count (max_label + 1) into *out_num_classes.
-static int *read_idx_labels(FILE *fp, const IdxLabelHeader *hdr, int *out_num_classes) {
+// Reads Section 4 (N big-endian int32 labels) and validates every label lies
+// strictly inside [0, num_classes - 1].
+static int *read_cnnd_labels(FILE *fp, int count, int num_classes) {
     // Step 1: Allocate the integer label array.
-    int *labels = calloc((size_t)hdr->num_labels, sizeof(int));
+    int *labels = calloc((size_t)count, sizeof(int));
     if (labels == NULL) {
         return NULL;
     }
 
-    // Step 2: Read and validate every label, tracking max_label.
-    int max_label = -1;
-    for (int n = 0; n < hdr->num_labels; n++) {
+    // Step 2: Read and range-check every big-endian int32 label.
+    for (int n = 0; n < count; n++) {
         int label_val = 0;
-
-        if (hdr->magic == 2049) {
-            unsigned char raw_label = 0;
-            if (fread(&raw_label, 1, 1, fp) != 1) {
-                fprintf(stderr, "Unexpected EOF reading uint8 label %d.\n", n);
-                free(labels);
-                return NULL;
-            }
-            label_val = (int)raw_label;
-        } else {
-            if (!read_be32(fp, &label_val)) {
-                fprintf(stderr, "Unexpected EOF reading int32 label %d.\n", n);
-                free(labels);
-                return NULL;
-            }
-        }
-
-        if (label_val < 0) {
-            fprintf(stderr, "Invalid negative label (%d) at sample %d.\n", label_val, n);
+        if (!read_be32(fp, &label_val)) {
+            fprintf(stderr, "CNND error: unexpected EOF reading label %d.\n", n);
             free(labels);
             return NULL;
         }
 
-        if (label_val > max_label) {
-            max_label = label_val;
+        if (label_val < 0 || label_val >= num_classes) {
+            fprintf(stderr, "CNND error: label %d at sample %d is outside [0, %d).\n",
+                    label_val, n, num_classes);
+            free(labels);
+            return NULL;
         }
+
         labels[n] = label_val;
     }
 
-    *out_num_classes = max_label + 1;
     return labels;
 }
 
@@ -272,56 +377,62 @@ static int *read_idx_labels(FILE *fp, const IdxLabelHeader *hdr, int *out_num_cl
 // Public Training / Evaluation Dataset API
 // ===========================================================================
 
-Dataset *load_idx_dataset(const char *images_path, const char *labels_path) {
-    // Step 1: Open both files in binary read mode ("rb").
-    FILE *img_fp = fopen(images_path, "rb");
-    if (img_fp == NULL) {
-        fprintf(stderr, "Failed to open images file: %s\n", images_path);
+Dataset *load_cnnd_dataset(const char *cnnd_path) {
+    // Step 1: Open the .cnnd file in binary read mode ("rb").
+    if (cnnd_path == NULL) {
+        fprintf(stderr, "CNND error: file path is NULL.\n");
         return NULL;
     }
 
-    FILE *lbl_fp = fopen(labels_path, "rb");
-    if (lbl_fp == NULL) {
-        fprintf(stderr, "Failed to open labels file: %s\n", labels_path);
-        fclose(img_fp);
+    FILE *fp = fopen(cnnd_path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "CNND error: failed to open dataset file: %s\n", cnnd_path);
         return NULL;
     }
 
-    // Step 2: Parse & validate both IDX headers and confirm sample counts match 1-to-1.
-    IdxImageHeader img_hdr;
-    IdxLabelHeader lbl_hdr;
-    if (parse_idx_image_header(img_fp, &img_hdr) == 0 ||
-        parse_idx_label_header(lbl_fp, &lbl_hdr) == 0) {
-        fclose(img_fp);
-        fclose(lbl_fp);
+    // Step 2: Parse & validate the 32-byte header (magic, version, NHWC layout, exact size).
+    CnndHeader hdr;
+    if (parse_cnnd_header(fp, &hdr) == 0) {
+        fclose(fp);
         return NULL;
     }
 
-    if (img_hdr.num_images != lbl_hdr.num_labels) {
-        fprintf(stderr, "Image count (%d) does not match label count (%d).\n",
-                img_hdr.num_images, lbl_hdr.num_labels);
-        fclose(img_fp);
-        fclose(lbl_fp);
-        return NULL;
-    }
-
-    // Step 3: Allocate Dataset and populate images, labels, and the shuffle index map.
+    // Step 3: Allocate the opaque Dataset struct and load sections 2, 3, and 4 in order.
     Dataset *ds = calloc(1, sizeof(Dataset));
     if (ds == NULL) {
-        fclose(img_fp);
-        fclose(lbl_fp);
+        fclose(fp);
         return NULL;
     }
 
-    ds->count  = img_hdr.num_images;
-    ds->images = read_idx_images(img_fp, &img_hdr);
-    ds->labels = read_idx_labels(lbl_fp, &lbl_hdr, &ds->num_classes);
-    ds->order  = calloc((size_t)ds->count, sizeof(int));
+    ds->count       = hdr.num_images;
+    ds->num_classes = hdr.num_classes;
 
-    fclose(img_fp);
-    fclose(lbl_fp);
+    if (read_cnnd_class_names(fp, hdr.num_classes, hdr.class_names_bytes,
+                              &ds->names_buf, &ds->class_names) == 0) {
+        free_dataset(ds);
+        fclose(fp);
+        return NULL;
+    }
 
-    if (ds->images == NULL || ds->labels == NULL || ds->order == NULL) {
+    ds->images = read_cnnd_images(fp, &hdr);
+    if (ds->images == NULL) {
+        free_dataset(ds);
+        fclose(fp);
+        return NULL;
+    }
+
+    ds->labels = read_cnnd_labels(fp, hdr.num_images, hdr.num_classes);
+    if (ds->labels == NULL) {
+        free_dataset(ds);
+        fclose(fp);
+        return NULL;
+    }
+
+    fclose(fp);
+
+    // Step 4: Initialize the shuffle index map order = [0, 1, ..., count - 1].
+    ds->order = calloc((size_t)ds->count, sizeof(int));
+    if (ds->order == NULL) {
         free_dataset(ds);
         return NULL;
     }
@@ -343,6 +454,8 @@ void free_dataset(Dataset *ds) {
     free_tensor(ds->images);
     free(ds->labels);
     free(ds->order);
+    free(ds->class_names);
+    free(ds->names_buf);
 
     // Step 3: Free the Dataset struct itself.
     free(ds);
@@ -381,6 +494,16 @@ int dataset_num_classes(const Dataset *ds) {
         return 0;
     }
     return ds->num_classes;
+}
+
+const char *dataset_class_name(const Dataset *ds, int class_id) {
+    if (ds == NULL || ds->class_names == NULL) {
+        return NULL;
+    }
+    if (class_id < 0 || class_id >= ds->num_classes) {
+        return NULL;
+    }
+    return ds->class_names[class_id];
 }
 
 void shuffle_range(Dataset *ds, int start_idx, int count) {
@@ -590,7 +713,7 @@ Sample *preprocess_image(const unsigned char *raw_pixels, size_t raw_len,
     const unsigned char *working_src = raw_pixels;
     unsigned char *inverted_buf = NULL;
 
-    if (auto_invert == 1) {
+    if (auto_invert != 0) {
         double sum = 0.0;
         for (size_t i = 0; i < expected_src_bytes; i++) {
             sum += (double)raw_pixels[i];
@@ -626,7 +749,7 @@ Sample *preprocess_image(const unsigned char *raw_pixels, size_t raw_len,
     }
 
     // Step 4: Allocate the opaque Sample and unpack via the EXACT SAME shared normalizer
-    // used by load_idx_dataset (guarantees zero training-serving skew).
+    // used by load_cnnd_dataset (guarantees zero training-serving skew).
     Sample *sample = calloc(1, sizeof(Sample));
     if (sample == NULL) {
         free(resized_buf);

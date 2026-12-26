@@ -75,8 +75,8 @@ Averaged across all **11,250** training batches (`Forward: 34.94%` · `Backprop:
 
 ## Quick Start
 
-### 1. Download MNIST
-Raw `.ubyte` binaries are git-ignored. Fetch and extract all 4 files into `data/`:
+### 1. Download & Pack Dataset into `.cnnd`
+Raw `.ubyte` and packed `.cnnd` binaries are git-ignored. Fetch MNIST (or bring any CIFAR-10 / image folder / `.npy` dataset — see **[data/CNND_SPEC.md](data/CNND_SPEC.md)**) and pack it once into `data/train.cnnd` and `data/test.cnnd`:
 
 ```powershell
 # Windows (PowerShell)
@@ -86,6 +86,12 @@ Raw `.ubyte` binaries are git-ignored. Fetch and extract all 4 files into `data/
 ```bash
 # macOS / Linux
 bash data/download_mnist.sh
+```
+
+```bash
+# Pack into strictly-NHWC .cnnd binary files
+python3 data/pack_cnnd.py idx --images data/train-images-idx3-ubyte --labels data/train-labels-idx1-ubyte --out data/train.cnnd
+python3 data/pack_cnnd.py idx --images data/t10k-images-idx3-ubyte  --labels data/t10k-labels-idx1-ubyte  --out data/test.cnnd
 ```
 
 ### 2. Compile & Run
@@ -108,7 +114,7 @@ cnn_c/
 ├── MaxPool2D/           # MaxPool2D layer with argmax routing cache
 ├── dense/               # Fully-connected layer (He / Xavier init)
 ├── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
-├── data/                # Native MNIST IDX binary loader & download scripts
+├── data/                # Opaque Dataset/Sample gatekeeper, .cnnd loader, pack_cnnd.py & CNND_SPEC.md
 └── IMPROVEMENTS.md      # Planned architecture & performance upgrades
 ```
 

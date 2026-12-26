@@ -1,6 +1,8 @@
-# MNIST raw binary dataset (re-download using data/download_mnist.ps1 or .sh)
+# Raw and packed binary datasets (re-generate via data/download_mnist.* and data/pack_cnnd.py)
 data/*-ubyte
 data/*.gz
+data/*.cnnd
+*.cnnd
 
 # C build artifacts
 *.o

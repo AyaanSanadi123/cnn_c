@@ -37,6 +37,10 @@ Core **architecture** improvements are prioritized first; **performance engineer
    - **Dropout layer (`dropout/`):** design an inverted-dropout layer with explicit train vs. eval mode (`training = 1` randomly zeroes activations and scales by `1 / (1 - p)` with a cached mask for backprop; `training = 0` passes activations through unchanged).
    - **Data augmentation pipeline:** design on-the-fly image transforms during batch loading (e.g., random horizontal flip, random crop/shift, small rotations, brightness/noise jitter) applied only during training to reduce overfitting on harder datasets like Fashion-MNIST and CIFAR-10.
 
+8. **Live Single-Image Inference (`network_predict`) & Variable-Batch Support (`in->N`)** *(pairs with PR #1: Model Serialization & FastAPI `/predict/image`)*
+   - **Variable batch size in forward passes:** `conv_forward` (`conv/conv.c`) and `maxpool_forward` (`MaxPool2D/pool.c`) currently loop over `layer->out->N` (`batch_size`) instead of `in->N`. Passing an `N = 1` `Sample *` from `preprocess_image()` into a `batch_size = 16` `Network` will read past the end of `sample->image->data`. Update every layer's `*_forward` to validate `in->N <= max_batch_size`, loop over `in->N`, and set `layer->out->N = in->N` — fixing both single-image inference and leftover partial batches at the end of an epoch.
+   - **Public `network_predict(Network *net, const Sample *s, ...)` entry gate:** validate `sample_height/width/channels(s)` against `net->batch_images` once at entry, run `network_forward` on `sample_tensor(s)`, and return predicted class ID + probability vector for downstream consumers (such as PR #1's FastAPI `/predict/image` endpoint).
+
 ---
 
 ## Performance Engineering *(Priority 2 — After Architecture)*

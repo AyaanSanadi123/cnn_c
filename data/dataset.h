@@ -12,9 +12,12 @@ typedef struct Dataset Dataset;
 typedef struct Sample  Sample;
 
 // ---------------------------------------------------------------------------
-// 1. Training / Evaluation Entry Point (labeled multi-sample datasets)
+// 1. Training / Evaluation Entry Point (self-describing .cnnd binary datasets)
 // ---------------------------------------------------------------------------
-Dataset *load_idx_dataset(const char *images_path, const char *labels_path);
+// Loads a strictly NHWC .cnnd v1 file (see data/CNND_SPEC.md), validates magic,
+// version, layout, exact file size, optional class names, and label bounds,
+// and returns an opaque Dataset handle.
+Dataset *load_cnnd_dataset(const char *cnnd_path);
 void free_dataset(Dataset *ds);
 
 // Safe read-only metadata getters for Dataset
@@ -23,6 +26,7 @@ int dataset_height(const Dataset *ds);
 int dataset_width(const Dataset *ds);
 int dataset_channels(const Dataset *ds);
 int dataset_num_classes(const Dataset *ds);
+const char *dataset_class_name(const Dataset *ds, int class_id);
 
 // Controlled operations on a validated Dataset
 void shuffle_dataset(Dataset *ds);
@@ -35,9 +39,9 @@ void get_batch(const Dataset *ds, int start_idx, int batch_size,
 // ---------------------------------------------------------------------------
 // Validates raw uint8 HWC bytes (raw_len must equal src_h * src_w * src_c),
 // optionally inverts bright-background polarity (auto_invert = 1 for dark-bg
-// digit models like MNIST, 0 for natural RGB models), optionally applies
-// aspect-preserving letterbox bilinear resize to (target_h, target_w), and
-// normalizes pixels into a guaranteed NHWC [-0.5, 0.5] Sample.
+// digit models, 0 for natural RGB models), optionally applies aspect-preserving
+// letterbox bilinear resize to (target_h, target_w), and normalizes pixels into
+// a guaranteed NHWC [-0.5, 0.5] Sample.
 Sample *preprocess_image(const unsigned char *raw_pixels, size_t raw_len,
                          int src_h, int src_w, int src_c,
                          int target_h, int target_w,

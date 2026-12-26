@@ -5,14 +5,11 @@
 #include "cnn.h"
 
 #define BATCH_SIZE    16
-#define NUM_CLASSES   10
 #define EPOCHS        3
 #define LEARNING_RATE 0.005f
 
-#define TRAIN_IMAGES_PATH "data/train-images-idx3-ubyte"
-#define TRAIN_LABELS_PATH "data/train-labels-idx1-ubyte"
-#define TEST_IMAGES_PATH  "data/t10k-images-idx3-ubyte"
-#define TEST_LABELS_PATH  "data/t10k-labels-idx1-ubyte"
+#define TRAIN_CNND_PATH "data/train.cnnd"
+#define TEST_CNND_PATH  "data/test.cnnd"
 
 // Monotonic wall-clock helper returning elapsed seconds as a double.
 static double now_sec(void) {
@@ -21,10 +18,10 @@ static double now_sec(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-// Builds the 3-block MNIST CNN using the Sequential Network API.
+// Builds a 3-block CNN using the dataset's own (H, W, C) and num_classes.
 // Shapes are inferred automatically by each net_add_* call.
-static Network *build_mnist_cnn(int batch_size) {
-    Network *net = create_network(batch_size, 28, 28, 1);
+static Network *build_cnn(int batch_size, int in_h, int in_w, int in_c, int num_classes) {
+    Network *net = create_network(batch_size, in_h, in_w, in_c);
     if (net == NULL) {
         return NULL;
     }
@@ -39,10 +36,10 @@ static Network *build_mnist_cnn(int batch_size) {
     net_add_relu(net);
     net_add_maxpool(net, 2, 2, 0);
 
-    // Block 3: Dense(64) -> ReLU -> Dense(10) -> Softmax
+    // Block 3: Dense(64) -> ReLU -> Dense(num_classes) -> Softmax
     net_add_dense(net, 64, INIT_HE);
     net_add_relu(net);
-    net_add_dense(net, NUM_CLASSES, INIT_XAVIER);
+    net_add_dense(net, num_classes, INIT_XAVIER);
     net_add_softmax(net);
 
     if (net->build_failed == 1) {
@@ -57,21 +54,29 @@ int main(void) {
     // Step 1: Seed the random number generator for weight initialization and shuffling.
     srand((unsigned int)time(NULL));
 
-    // Step 2: Load the MNIST training (60,000) and test (10,000) datasets.
-    printf("Loading MNIST datasets...\n");
-    Dataset *train_ds = load_idx_dataset(TRAIN_IMAGES_PATH, TRAIN_LABELS_PATH);
-    Dataset *test_ds  = load_idx_dataset(TEST_IMAGES_PATH, TEST_LABELS_PATH);
+    // Step 2: Load the pre-packed .cnnd training and test datasets (see data/CNND_SPEC.md).
+    printf("Loading .cnnd datasets...\n");
+    Dataset *train_ds = load_cnnd_dataset(TRAIN_CNND_PATH);
+    Dataset *test_ds  = load_cnnd_dataset(TEST_CNND_PATH);
     if (train_ds == NULL || test_ds == NULL) {
-        fprintf(stderr, "Error: Failed to load MNIST dataset files.\n");
+        fprintf(stderr,
+                "Error: Failed to load '%s' or '%s'. Pack datasets first with data/pack_cnnd.py.\n",
+                TRAIN_CNND_PATH, TEST_CNND_PATH);
         free_dataset(train_ds);
         free_dataset(test_ds);
         return 1;
     }
-    printf("Loaded %d training images and %d test images.\n",
-           dataset_count(train_ds), dataset_count(test_ds));
+    printf("Loaded %d train and %d test samples of shape (%d, %d, %d), %d classes.\n",
+           dataset_count(train_ds), dataset_count(test_ds),
+           dataset_height(train_ds), dataset_width(train_ds), dataset_channels(train_ds),
+           dataset_num_classes(train_ds));
 
-    // Step 3: Build the CNN and print its auto-inferred architecture summary.
-    Network *net = build_mnist_cnn(BATCH_SIZE);
+    // Step 3: Build the CNN directly from the dataset's metadata and print its summary.
+    Network *net = build_cnn(BATCH_SIZE,
+                             dataset_height(train_ds),
+                             dataset_width(train_ds),
+                             dataset_channels(train_ds),
+                             dataset_num_classes(train_ds));
     if (net == NULL) {
         fprintf(stderr, "Error: Failed to build CNN.\n");
         free_dataset(train_ds);
@@ -94,7 +99,7 @@ int main(void) {
     }
     double train_end = now_sec();
 
-    // Step 5: Evaluate on the unseen 10,000-image test set and time the test phase.
+    // Step 5: Evaluate on the unseen test set and time the test phase.
     printf("\n--- Testing the CNN ---\n");
     double test_start = now_sec();
     EvalMetrics test = network_evaluate(net, test_ds, 0, dataset_count(test_ds));

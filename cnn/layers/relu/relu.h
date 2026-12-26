@@ -1,6 +1,6 @@
 #ifndef RELU_H
 #define RELU_H
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 typedef struct {
     Tensor* out; // the result of the forward pass
     Tensor* d_in; // the result of the backpass

@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "data/dataset.h"
+#include "cnn/data_engine/dataset.h"
 
 // ===========================================================================
 // Minimal Test Framework Helpers

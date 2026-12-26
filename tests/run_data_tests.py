@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PACKER = os.path.join(REPO_ROOT, "data", "pack_cnnd.py")
+PACKER = os.path.join(REPO_ROOT, "cnn", "data_engine", "pack_cnnd.py")
 TEST_C = os.path.join(REPO_ROOT, "tests", "test_data.c")
 
 CNND_HEADER_FMT = ">4sBBBBiiiiii"
@@ -255,10 +255,10 @@ def test_optional_npy_mode(tmp_dir):
 def test_opaque_encapsulation(tmp_dir):
     print("[Suite 5] Compile-time opaque encapsulation checks (must FAIL to compile)...")
     illegal_snippets = {
-        "mutate_ds_count": '#include "data/dataset.h"\nvoid f(Dataset *d){ d->count = 0; }\n',
-        "sizeof_dataset":  '#include "data/dataset.h"\nsize_t f(void){ return sizeof(Dataset); }\n',
-        "mutate_sample":   '#include "data/dataset.h"\nvoid f(Sample *s){ s->image = 0; }\n',
-        "sizeof_sample":   '#include "data/dataset.h"\nsize_t f(void){ return sizeof(Sample); }\n',
+        "mutate_ds_count": '#include "cnn/data_engine/dataset.h"\nvoid f(Dataset *d){ d->count = 0; }\n',
+        "sizeof_dataset":  '#include "cnn/data_engine/dataset.h"\nsize_t f(void){ return sizeof(Dataset); }\n',
+        "mutate_sample":   '#include "cnn/data_engine/dataset.h"\nvoid f(Sample *s){ s->image = 0; }\n',
+        "sizeof_sample":   '#include "cnn/data_engine/dataset.h"\nsize_t f(void){ return sizeof(Sample); }\n',
     }
     for name, code in illegal_snippets.items():
         src = os.path.join(tmp_dir, f"encap_{name}.c")
@@ -278,12 +278,12 @@ def main():
     try:
         build_fixtures(tmp_dir)
 
-        # Compile tests/test_data.c linking ONLY data/dataset.c + tensor/tensor.c
+        # Compile tests/test_data.c linking ONLY cnn/data_engine/dataset.c + cnn/tensor/tensor.c
         test_bin = os.path.join(tmp_dir, "test_data")
         compile_cmd = [
             "cc", "-O1", "-g", "-fsanitize=address,undefined",
             "-I.", "-Wall", "-Wextra", "-Werror",
-            TEST_C, "data/dataset.c", "tensor/tensor.c",
+            TEST_C, "cnn/data_engine/dataset.c", "cnn/tensor/tensor.c",
             "-lm", "-o", test_bin,
         ]
         print("[Build] Compiling tests/test_data.c with ASan + UBSan (-Wall -Wextra -Werror)...")

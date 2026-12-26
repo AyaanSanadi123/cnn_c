@@ -1,11 +1,20 @@
-# Raw and packed binary datasets (re-generate via data/download_mnist.* and data/pack_cnnd.py)
-data/*-ubyte
-data/*.gz
-data/*.cnnd
+# Raw and packed binary datasets (re-generate via datasets/download_mnist.* and cnn/data_engine/pack_cnnd.py)
+datasets/*-ubyte
+datasets/*.gz
+datasets/*.cnnd
+datasets/*.bin
+cifar10_raw/
 *.cnnd
+
+# Python cache
+__pycache__/
+*.pyc
 
 # C build artifacts
 *.o
 *.exe
 *.out
 *.pch
+*.dylib
+*.so
+*.dll

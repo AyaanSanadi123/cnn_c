@@ -1,7 +1,7 @@
 #ifndef DENSE_H
 #define DENSE_H
 
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 
 typedef struct {
     int in_features;       // H * W * C (flattened input size per sample)

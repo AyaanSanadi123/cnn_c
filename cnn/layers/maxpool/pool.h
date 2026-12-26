@@ -1,6 +1,6 @@
 #ifndef POOL_H
 #define POOL_H
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 #include<stddef.h>
 typedef struct {
     int pool_size;

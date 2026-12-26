@@ -8,8 +8,8 @@
 #define EPOCHS        3
 #define LEARNING_RATE 0.005f
 
-#define TRAIN_CNND_PATH "data/train.cnnd"
-#define TEST_CNND_PATH  "data/test.cnnd"
+#define TRAIN_CNND_PATH "datasets/train.cnnd"
+#define TEST_CNND_PATH  "datasets/test.cnnd"
 
 // Monotonic wall-clock helper returning elapsed seconds as a double.
 static double now_sec(void) {
@@ -54,13 +54,13 @@ int main(void) {
     // Step 1: Seed the random number generator for weight initialization and shuffling.
     srand((unsigned int)time(NULL));
 
-    // Step 2: Load the pre-packed .cnnd training and test datasets (see data/CNND_SPEC.md).
+    // Step 2: Load the pre-packed .cnnd training and test datasets (see cnn/data_engine/CNND_SPEC.md).
     printf("Loading .cnnd datasets...\n");
     Dataset *train_ds = load_cnnd_dataset(TRAIN_CNND_PATH);
     Dataset *test_ds  = load_cnnd_dataset(TEST_CNND_PATH);
     if (train_ds == NULL || test_ds == NULL) {
         fprintf(stderr,
-                "Error: Failed to load '%s' or '%s'. Pack datasets first with data/pack_cnnd.py.\n",
+                "Error: Failed to load '%s' or '%s'. Pack datasets first with cnn/data_engine/pack_cnnd.py.\n",
                 TRAIN_CNND_PATH, TEST_CNND_PATH);
         free_dataset(train_ds);
         free_dataset(test_ds);

@@ -1,7 +1,7 @@
 #ifndef CONV_H
 #define CONV_H
 
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 
 typedef struct {
     int num_filters;       // number of filters = output channels (C_out)

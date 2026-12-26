@@ -8,8 +8,8 @@
 #define EPOCHS        3
 #define LEARNING_RATE 0.01f
 
-#define TRAIN_CNND_PATH "data/cifar10_train.cnnd"
-#define TEST_CNND_PATH  "data/cifar10_test.cnnd"
+#define TRAIN_CNND_PATH "datasets/cifar10_train.cnnd"
+#define TEST_CNND_PATH  "datasets/cifar10_test.cnnd"
 
 // Monotonic wall-clock helper returning elapsed seconds as a double.
 static double now_sec(void) {

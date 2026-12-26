@@ -1,13 +1,13 @@
 #ifndef NETWORK_H
 #define NETWORK_H
 
-#include "tensor/tensor.h"
-#include "data/dataset.h"
-#include "conv/conv.h"
-#include "ReLU/relu.h"
-#include "MaxPool2D/pool.h"
-#include "dense/dense.h"
-#include "softmax/softmax.h"
+#include "cnn/tensor/tensor.h"
+#include "cnn/data_engine/dataset.h"
+#include "cnn/layers/conv/conv.h"
+#include "cnn/layers/relu/relu.h"
+#include "cnn/layers/maxpool/pool.h"
+#include "cnn/layers/dense/dense.h"
+#include "cnn/layers/softmax/softmax.h"
 
 #define MAX_LAYERS 64
 

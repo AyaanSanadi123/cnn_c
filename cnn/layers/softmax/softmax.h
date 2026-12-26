@@ -1,7 +1,7 @@
 #ifndef SOFTMAX_H
 #define SOFTMAX_H
 
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 
 typedef struct {
     Tensor *out;  // shape: (N, 1, 1, num_classes) -> predicted probabilities

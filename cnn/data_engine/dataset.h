@@ -2,9 +2,9 @@
 #define DATASET_H
 
 #include <stddef.h>
-#include "tensor/tensor.h"
+#include "cnn/tensor/tensor.h"
 
-// Opaque handles: the real structs live privately inside data/dataset.c.
+// Opaque handles: the real structs live privately inside cnn/data_engine/dataset.c.
 // External callers cannot fabricate or mutate a Dataset or Sample directly;
 // all training AND inference data must pass through this Data Layer gatekeeper
 // (guaranteeing NHWC layout, finite [-0.5, 0.5] pixels, and validated shapes).
@@ -14,7 +14,7 @@ typedef struct Sample  Sample;
 // ---------------------------------------------------------------------------
 // 1. Training / Evaluation Entry Point (self-describing .cnnd binary datasets)
 // ---------------------------------------------------------------------------
-// Loads a strictly NHWC .cnnd v1 file (see data/CNND_SPEC.md), validates magic,
+// Loads a strictly NHWC .cnnd v1 file (see cnn/data_engine/CNND_SPEC.md), validates magic,
 // version, layout, exact file size, optional class names, and label bounds,
 // and returns an opaque Dataset handle.
 Dataset *load_cnnd_dataset(const char *cnnd_path);

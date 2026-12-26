@@ -93,28 +93,28 @@ Same 3-block CNN auto-configured from `data/cifar10_train.cnnd` with zero engine
 ## Quick Start
 
 ### 1. Download & Pack Dataset into `.cnnd`
-Raw `.ubyte` and packed `.cnnd` binaries are git-ignored. Fetch MNIST (or bring any CIFAR-10 / image folder / `.npy` dataset — see **[data/CNND_SPEC.md](data/CNND_SPEC.md)**) and pack it once into `data/train.cnnd` and `data/test.cnnd`:
+Raw `.ubyte` and packed `.cnnd` binaries are git-ignored. Fetch MNIST (or bring any CIFAR-10 / image folder / `.npy` dataset — see **[cnn/data_engine/CNND_SPEC.md](cnn/data_engine/CNND_SPEC.md)**) and pack it once into `datasets/train.cnnd` and `datasets/test.cnnd`:
 
 ```powershell
 # Windows (PowerShell)
-.\data\download_mnist.ps1
+.\datasets\download_mnist.ps1
 ```
 
 ```bash
 # macOS / Linux
-bash data/download_mnist.sh
+bash datasets/download_mnist.sh
 ```
 
 ```bash
 # Pack into strictly-NHWC .cnnd binary files
-python3 data/pack_cnnd.py idx --images data/train-images-idx3-ubyte --labels data/train-labels-idx1-ubyte --out data/train.cnnd
-python3 data/pack_cnnd.py idx --images data/t10k-images-idx3-ubyte  --labels data/t10k-labels-idx1-ubyte  --out data/test.cnnd
+python3 cnn/data_engine/pack_cnnd.py idx --images datasets/train-images-idx3-ubyte --labels datasets/train-labels-idx1-ubyte --out datasets/train.cnnd
+python3 cnn/data_engine/pack_cnnd.py idx --images datasets/t10k-images-idx3-ubyte  --labels datasets/t10k-labels-idx1-ubyte  --out datasets/test.cnnd
 ```
 
 ### 2. Compile & Run
 
 ```powershell
-gcc -O3 -march=native -I. -Wall -Wextra main.c model/network.c tensor/tensor.c ReLU/relu.c MaxPool2D/pool.c dense/dense.c softmax/softmax.c conv/conv.c data/dataset.c -lm -o cnn.exe
+gcc -O3 -march=native -I. -Wall -Wextra main.c cnn/model/network.c cnn/tensor/tensor.c cnn/layers/relu/relu.c cnn/layers/maxpool/pool.c cnn/layers/dense/dense.c cnn/layers/softmax/softmax.c cnn/layers/conv/conv.c cnn/data_engine/dataset.c -lm -o cnn.exe
 .\cnn.exe
 ```
 
@@ -124,19 +124,23 @@ gcc -O3 -march=native -I. -Wall -Wextra main.c model/network.c tensor/tensor.c R
 
 ```text
 cnn_c/
-├── cnn.h                # Single public umbrella header
-├── main.c               # Dataset-agnostic 3-block CNN trainer & evaluator
-├── test_cifar_10.c      # Standalone RGB CIFAR-10 verification harness
-├── model/               # Sequential Network container, auto-shape tracking & entry gate
-├── tensor/              # Core NHWC Tensor struct & inline tensor_idx helper
-├── conv/                # Conv2D layer (He init, sliding-window forward & backprop)
-├── ReLU/                # ReLU activation layer
-├── MaxPool2D/           # MaxPool2D layer with argmax routing cache
-├── dense/               # Fully-connected layer (He / Xavier init)
-├── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
-├── data/                # Opaque Dataset/Sample gatekeeper, .cnnd loader, pack_cnnd.py & CNND_SPEC.md
-├── tests/               # Standalone C & Python test suites (149 C checks + encapsulation tests)
-└── IMPROVEMENTS.md      # Planned architecture & performance upgrades
+├── cnn.h                        # Single public umbrella header
+├── main.c                       # Dataset-agnostic 3-block CNN trainer & evaluator
+├── cnn/
+│   ├── tensor/                  # Core NHWC Tensor struct & inline tensor_idx helper
+│   ├── data_engine/             # Opaque Dataset/Sample gatekeeper, .cnnd loader, pack_cnnd.py & CNND_SPEC.md
+│   ├── layers/
+│   │   ├── conv/                # Conv2D layer (He init, sliding-window forward & backprop)
+│   │   ├── relu/                # ReLU activation layer
+│   │   ├── maxpool/             # MaxPool2D layer with argmax routing cache
+│   │   ├── dense/               # Fully-connected layer (He / Xavier init)
+│   │   └── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
+│   └── model/                   # Sequential Network container, auto-shape tracking & entry gate
+├── examples/
+│   └── test_cifar_10.c          # Standalone RGB CIFAR-10 verification harness
+├── datasets/                    # Download scripts + git-ignored .cnnd / raw dataset binaries
+├── tests/                       # Standalone C & Python test suites (149 C checks + encapsulation tests)
+└── IMPROVEMENTS.md              # Planned architecture & performance upgrades
 ```
 
 ---

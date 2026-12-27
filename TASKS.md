@@ -129,23 +129,26 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
   - **Files:** `cnn/data_engine/dataset.{h,c}`
   - **Scope:** Random horizontal flip and random crop/shift applied inside `get_batch` **only during training** (never evaluation/prediction). Critical for CIFAR-10 (`75–82%+`) and Tiny-ImageNet.
 
-- [ ] **`DATA-2` — Packer CLI Ergonomics (`pack_cnnd.py`)**
+- [ ] **`DATA-2` — Packer CLI Ergonomics & Tiny-ImageNet Support (`pack_cnnd.py`)**
   - **Owner:** Unassigned
   - **Files:** `cnn/data_engine/pack_cnnd.py`
-  - **Scope:** Add `--dir` auto-discovery for CIFAR batches (no manually typing 5 `.bin` paths), optional `csv` mode for Kaggle flat-folder + `train.csv` datasets, and one-command `fetch` presets (`mnist`, `cifar10`, `tiny-imagenet`, `imagenette`).
+  - **Scope:**
+    - **Stanford Tiny-ImageNet adapter:** handle `train/<class>/images/*.JPEG` (nested `images/` subfolder) and `val/images/*.JPEG` paired with tab-separated `val/val_annotations.txt` (locking val class IDs to `train.cnnd` via `--classes-from`).
+    - Add `--dir` auto-discovery for CIFAR batches (no manually typing 5 `.bin` paths), optional `csv` mode for Kaggle flat-folder + `train.csv` datasets, and one-command `fetch` presets (`mnist`, `cifar10`, `tiny-imagenet`, `imagenette`).
 
 - [ ] **`DATA-3` — 64-Bit Sharded Disk-Streaming `.cnnd` DataLoader + Async GPU Prefetch** *(Prerequisite for Full ImageNet-1K)*
   - **Owner:** Unassigned
-  - **Files:** `cnn/data_engine/dataset.{h,c}`, `cnn/data_engine/CNND_SPEC.md`
-  - **Why:** Full ImageNet-1K (`1.28M × 224×224×3`) is `~193 GB` `uint8` / `~772 GB` `float32` — cannot preload into RAM, and 32-bit `ftell`/`fseek` on Windows caps single files at `~2.1 GB`.
+  - **Files:** `cnn/data_engine/dataset.{h,c}`, `cnn/data_engine/pack_cnnd.py`, `cnn/data_engine/CNND_SPEC.md`
+  - **Why:** Full ImageNet-1K (`1.28M × 224×224×3`) hits 3 hard walls in the current in-RAM loader: `~772 GB` `float32` RAM preload, Windows 32-bit `ftell`/`fseek` `2.14 GB` single-file cap, and `pack_cnnd.py`'s in-RAM `all_pixels = bytearray()` (`~193 GB` Python RAM).
   - **Scope:**
-    - Switch file offsets to 64-bit (`fseeko`/`ftello` on POSIX, `_fseeki64`/`_ftelli64` on Windows).
-    - Support reading batches directly from sharded `.cnnd` files on NVMe SSD (`< 4 GB` host RAM).
-    - Background CPU prefetch thread filling pinned host memory (`cudaMallocHost`) while RTX 5070 trains the previous batch on a CUDA stream.
+    - **Streaming shard packer (`pack_cnnd.py`):** write images directly to disk shard-by-shard (e.g., `train_shard_000.cnnd ..`) instead of buffering the full dataset in `bytearray()` in RAM.
+    - **64-bit file offsets in C:** switch `ftell`/`fseek` to `fseeko`/`ftello` (POSIX) and `_fseeki64`/`_ftelli64` (Windows).
+    - **Sharded disk-streaming loader in C:** stream mini-batches directly off NVMe SSD (`< 4 GB` host RAM).
+    - **Async GPU prefetch:** background CPU thread decodes/augments Batch `t+1` into pinned host memory (`cudaMallocHost`) while RTX 5070 trains Batch `t` on a CUDA stream.
 
 ---
 
-## 5. AlexNet & Benchmark Milestones *(Validation Targets)*
+## 5. AlexNet & Benchmark Milestones *(Validation Targets — see [AlexNet.md](AlexNet.md))*
 
 - [ ] **`ALEX-1` — AlexNet on Stanford Tiny-ImageNet (`64×64×3`, 200 classes)**
   - **Depends on:** `ARCH-1..5`, `PERF-1..2`, `DATA-1`

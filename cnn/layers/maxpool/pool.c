@@ -4,15 +4,31 @@
 #include<float.h>
 
 MaxPool2D* create_maxpool(int n,int h,int w,int c,int pool_size,int stride,int pad){
+    // Step 1: Validate input dimensions and pooling hyperparameters before dividing.
+    if (n <= 0 || h <= 0 || w <= 0 || c <= 0) {
+        return NULL;
+    }
+    if (pool_size <= 0 || stride <= 0 || pad < 0) {
+        return NULL;
+    }
+    if (h + 2 * pad < pool_size || w + 2 * pad < pool_size) {
+        return NULL;
+    }
+
+    // Step 2: Compute output spatial dimensions and verify they are positive.
+    int h_out = (h + 2 * pad - pool_size) / stride + 1;
+    int w_out = (w + 2 * pad - pool_size) / stride + 1;
+    if (h_out <= 0 || w_out <= 0) {
+        return NULL;
+    }
+
+    // Step 3: Allocate the MaxPool2D struct and pre-allocate reusable buffers.
     MaxPool2D* pool = (MaxPool2D*)calloc(1, sizeof(MaxPool2D));
     if(pool == NULL) return NULL;
 
     pool -> pool_size = pool_size;
     pool -> stride = stride;
     pool -> pad = pad;
-    // standard formulae to get output tensor size 
-    int h_out = (h + 2 * pad - pool_size) / stride + 1;
-    int w_out = (w + 2 * pad - pool_size) / stride + 1;
 
     pool -> d_in = create_tensor(n,h,w,c);
     pool -> out = create_tensor(n,h_out,w_out,c);
@@ -96,7 +112,9 @@ Tensor* maxpool_backprop(MaxPool2D* pool, const Tensor* d_out) {
     size_t out_total = (size_t)d_out->N * d_out->H * d_out->W * d_out->C;
     for (size_t i = 0; i < out_total; i++) {
         size_t winner = pool->max_id[i];
-        pool->d_in->data[winner] = d_out->data[i];
+        // Accumulate (+=) instead of overwriting (=) so overlapping windows
+        // (e.g., AlexNet's 3x3 stride=2) sum gradients from every window a pixel won.
+        pool->d_in->data[winner] += d_out->data[i];
     }
 
     return pool->d_in;

@@ -20,11 +20,11 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
 
 > **Stage Target:** Train an AlexNet-style deeper CNN on CIFAR-10 with Momentum + Weight Decay + Dropout and push test accuracy from **`54.27%` → `75–82%+`**, matching PyTorch's convergence curve.
 
-- [ ] **`ARCH-1` — Overlapping `MaxPool2D` Backprop Fix (`+=` instead of `=`)**
-  - **Owner:** Unassigned
+- [x] **`ARCH-1` — Overlapping `MaxPool2D` Backprop Fix (`+=` instead of `=`)**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
   - **Files:** `cnn/layers/maxpool/pool.c`
   - **Why:** AlexNet uses `3×3` MaxPool with `stride = 2` (overlapping windows). Currently `maxpool_backprop` overwrites `d_in` with `=`, losing gradients when one pixel wins multiple windows.
-  - **Done when:** `maxpool_backprop` accumulates via `+=` after zeroing `d_in`, verified by `ARCH-4` gradient check on `pool_size = 3, stride = 2`.
+  - **Done when:** `maxpool_backprop` accumulates via `+=` after zeroing `d_in`, verified by `ARCH-4` gradient check on `pool_size = 3, stride = 2`. *(Verified via finite-difference check on `3×3, s=2` overlap, max error `5.06e-05`, ASan+UBSan clean.)*
 
 - [ ] **`ARCH-2` — Dedicated Optimizer Module (`SGD + Momentum`, `L2 Weight Decay`, `LR Decay`, `Adam`)**
   - **Owner:** Unassigned

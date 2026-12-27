@@ -5,6 +5,21 @@ Core **architecture** improvements are prioritized first; **performance engineer
 
 ---
 
+## Work in Progress
+
+1. **Model Serialization (Save & Load Weights)** *(PR #1)*
+   - Add a lightweight binary checkpoint format (header + layer shapes + raw `real_t` weights/biases) to save trained models to disk and reload them for inference or resumed training.
+
+2. **Cleaner Public Model API (De-clutter `main.c`)**
+   - Introduce a generic `Layer` interface and `Network` / `Sequential` container (`network_add`, `network_forward`, `network_train_step`, `network_evaluate`).
+   - Keep `main.c` focused purely on assembling the model and running experiments rather than manually chaining every forward/backward call.
+
+3. **Live Single-Image Inference (`network_predict`) & Variable-Batch Support (`in->N`)** *(pairs with PR #1: Model Serialization & FastAPI `/predict/image`)*
+   - **Variable batch size in forward passes:** `conv_forward` (`conv/conv.c`) and `maxpool_forward` (`MaxPool2D/pool.c`) currently loop over `layer->out->N` (`batch_size`) instead of `in->N`. Passing an `N = 1` `Sample *` from `preprocess_image()` into a `batch_size = 16` `Network` will read past the end of `sample->image->data`. Update every layer's `*_forward` to validate `in->N <= max_batch_size`, loop over `in->N`, and set `layer->out->N = in->N` — fixing both single-image inference and leftover partial batches at the end of an epoch.
+   - **Public `network_predict(Network *net, const Sample *s, ...)` entry gate:** validate `sample_height/width/channels(s)` against `net->batch_images` once at entry, run `network_forward` on `sample_tensor(s)`, and return predicted class ID + probability vector for downstream consumers (such as PR #1's FastAPI `/predict/image` endpoint).
+
+---
+
 ## Architecture Improvements *(Priority 1)*
 
 1. **Dedicated Optimizer Module**
@@ -14,32 +29,21 @@ Core **architecture** improvements are prioritized first; **performance engineer
    - **Learning-Rate Decay (Schedulers):** support epoch-based LR schedules (step decay, exponential decay, or cosine annealing) so training moves fast early and settles cleanly into lower-loss minima later.
    - **Adam:** add adaptive per-parameter updates with first/second moment buffers (`m`, `v`) and bias correction (`beta1 = 0.9`, `beta2 = 0.999`, `eps = 1e-8`).
 
-2. **Model Serialization (Save & Load Weights)**
-   - Add a lightweight binary checkpoint format (header + layer shapes + raw `real_t` weights/biases) to save trained models to disk and reload them for inference or resumed training.
-
-3. **Cleaner Public Model API (De-clutter `main.c`)**
-   - Introduce a generic `Layer` interface and `Network` / `Sequential` container (`network_add`, `network_forward`, `network_train_step`, `network_evaluate`).
-   - Keep `main.c` focused purely on assembling the model and running experiments rather than manually chaining every forward/backward call.
-
-4. **Multi-Dataset Evaluation & PyTorch / Keras Parity**
+2. **Multi-Dataset Evaluation & PyTorch / Keras Parity**
    - Evaluate the engine on additional datasets (e.g., **Fashion-MNIST**, **CIFAR-10** with 3-channel RGB inputs).
    - Benchmark convergence curves and final test accuracy directly against an identical architecture in PyTorch / Keras.
 
-5. **Hyperparameter Grid Search Engine**
+3. **Hyperparameter Grid Search Engine**
    - Build a clean sweep runner to test combinations of learning rate, batch size, filter counts, and layer depths, logging loss, accuracy, and runtime for every configuration.
 
-6. **Correctness & Developer Ergonomics**
+4. **Correctness & Developer Ergonomics**
    - **Numerical gradient check suite:** finite-difference tests `(f(x + ε) - f(x - ε)) / (2ε)` for every layer to guarantee backprop accuracy before any refactor or optimization.
    - **Build system & CLI flags:** add a `Makefile` / `CMakeLists.txt` and CLI arguments (`--lr`, `--batch-size`, `--epochs`, `--seed`) so experiments don't require editing and recompiling `main.c`.
    - **Normalization & training utilities:** optional BatchNorm (and inference-time Conv+BN folding) for deeper models.
 
-7. **Dropout & Data Augmentation**
+5. **Dropout & Data Augmentation**
    - **Dropout layer (`dropout/`):** design an inverted-dropout layer with explicit train vs. eval mode (`training = 1` randomly zeroes activations and scales by `1 / (1 - p)` with a cached mask for backprop; `training = 0` passes activations through unchanged).
    - **Data augmentation pipeline:** design on-the-fly image transforms during batch loading (e.g., random horizontal flip, random crop/shift, small rotations, brightness/noise jitter) applied only during training to reduce overfitting on harder datasets like Fashion-MNIST and CIFAR-10.
-
-8. **Live Single-Image Inference (`network_predict`) & Variable-Batch Support (`in->N`)** *(pairs with PR #1: Model Serialization & FastAPI `/predict/image`)*
-   - **Variable batch size in forward passes:** `conv_forward` (`conv/conv.c`) and `maxpool_forward` (`MaxPool2D/pool.c`) currently loop over `layer->out->N` (`batch_size`) instead of `in->N`. Passing an `N = 1` `Sample *` from `preprocess_image()` into a `batch_size = 16` `Network` will read past the end of `sample->image->data`. Update every layer's `*_forward` to validate `in->N <= max_batch_size`, loop over `in->N`, and set `layer->out->N = in->N` — fixing both single-image inference and leftover partial batches at the end of an epoch.
-   - **Public `network_predict(Network *net, const Sample *s, ...)` entry gate:** validate `sample_height/width/channels(s)` against `net->batch_images` once at entry, run `network_forward` on `sample_tensor(s)`, and return predicted class ID + probability vector for downstream consumers (such as PR #1's FastAPI `/predict/image` endpoint).
 
 ---
 

@@ -140,11 +140,21 @@ cnn_c/
 │   └── test_cifar_10.c          # Standalone RGB CIFAR-10 verification harness
 ├── datasets/                    # Download scripts + git-ignored .cnnd / raw dataset binaries
 ├── tests/                       # Standalone C & Python test suites (149 C checks + encapsulation tests)
-└── IMPROVEMENTS.md              # Planned architecture & performance upgrades
+├── TASKS.md                     # Categorized engineering task board (v2: AlexNet & Custom CUDA)
+└── IMPROVEMENTS.md              # High-level roadmap & architectural notes
 ```
 
 ---
 
-## Roadmap
+## Future Goals & Direction (`v2` — AlexNet & Custom CUDA)
 
-See **[IMPROVEMENTS.md](IMPROVEMENTS.md)** for the planned architecture and performance upgrades beyond `model-1`.
+With **`v1.0-cpu-baseline`** validated against PyTorch on both grayscale **MNIST** (`97.11%`) and RGB **CIFAR-10** (`54.27%`), the next major milestone is evolving `cnn_c` into a GPU-accelerated engine capable of training **AlexNet** — first on **Stanford Tiny-ImageNet / Imagenette**, then scaling to **ImageNet-1K** on an **RTX 5070 (`sm_120`)**:
+
+| Stage | Focus | Key Deliverables | Target |
+| :--- | :--- | :--- | :--- |
+| **1. Deep-CNN ML Core** *(CPU)* | Make deep 5-conv architectures trainable & verified | Overlapping `MaxPool2D` (`+=`), Dedicated Optimizer (`SGD+Momentum`, `L2 Weight Decay`, `LR Decay`, `Adam`), `Dropout` (train/eval), Numerical Gradient Checker, Top-1/Top-5 metrics | CIFAR-10 **`54.27%` → `75–82%+`** matching PyTorch |
+| **2. Custom CUDA Backend** *(RTX 5070)* | Port layers to handwritten GPU kernels under `-DUSE_CUDA` | VRAM `Tensor` lifecycle, Phase 2A correctness kernels (`1e-5` CPU parity), Phase 2B `im2col` + Tiled Shared-Memory GEMM, built-in per-layer profiler + NVIDIA Nsight (`nsys`/`ncu`) | **20–50×** over CPU (naive CUDA); **2–5×** of PyTorch cuDNN (tiled GEMM) |
+| **3. AlexNet Validation** *(Tiny-ImageNet & Imagenette)* | Prove full AlexNet before tackling 1.28M-image I/O | On-the-fly data augmentation, best-epoch checkpointing, 61M-param AlexNet | Tiny-ImageNet **~45–55% Top-1 / ~70–75% Top-5**; exact `224×224` PyTorch weight parity (`~1e-5`) |
+| **4. ImageNet-1K Scale** *(1.28M imgs)* | Break the full-RAM preload wall | 64-bit sharded disk-streaming `.cnnd` DataLoader + async CPU prefetch thread + CUDA pinned memory & streams | Train full AlexNet on ImageNet-1K (**~55–57% Top-1 / ~78–80% Top-5**) in `<4 GB` host RAM |
+
+See **[TASKS.md](TASKS.md)** for the full categorized task breakdown, ownership tracking, and done criteria (and **[IMPROVEMENTS.md](IMPROVEMENTS.md)** for broader notes).

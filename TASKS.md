@@ -1,0 +1,164 @@
+# `cnn_c` — Engineering Task Board (`v2`: AlexNet & Custom CUDA)
+
+This board tracks every engineering task required to evolve `cnn_c` from the **`v1.0-cpu-baseline`** (pure-C MNIST & CIFAR-10 engine) to training **AlexNet** with **custom CUDA kernels** on an **RTX 5070 (`sm_120`)** — validated first on **Stanford Tiny-ImageNet / Imagenette**, then scaled to **ImageNet-1K**.
+
+> **How to use this board:** Pick an unassigned task, put your GitHub handle in **Owner**, reference the Task ID (e.g., `ARCH-1`, `PERF-2`) in your branch/PR title, and check it off once merged with passing tests.
+
+---
+
+## 0. Active / Work in Progress
+
+| ID | Task | Owner | Target Files | Status |
+| :--- | :--- | :---: | :--- | :---: |
+| `WIP-1` | **Model Serialization (`network_save` / `network_load`) + FastAPI `/predict/image`** (PR #1 review fixes: opaque `Sample *`, thread lock, cross-platform shared lib, remove committed binaries) | `@Prince-k6` | `cnn/model/network.{h,c}`, `api.py`, `main.c` | In Progress |
+| `WIP-2` | **Live Inference Gate (`network_predict(Sample *)`) + Variable-Batch Forward (`in->N`)** — update all 5 layers' `*_forward` to loop over `in->N` (guarded by `in->N <= d_in->N`) and set `layer->out->N = in->N` so `batch_size = 16` models safely predict on `N = 1` `Sample *` | `@Prince-k6` | `cnn/layers/*/*.c`, `cnn/model/network.{h,c}` | In Progress |
+| `WIP-3` | **Hyperparameter Grid Search Engine** — zero-copy `train`/`val` slice runner on `Network` with early `NaN`/divergence abort and CSV logging | `@AyaanSanadi123` | `cnn/search/grid_search.{h,c}` | Next Up |
+
+---
+
+## 1. Architecture Upgrades *(Deep-CNN ML Core — Build & Verify on CPU First)*
+
+> **Stage Target:** Train an AlexNet-style deeper CNN on CIFAR-10 with Momentum + Weight Decay + Dropout and push test accuracy from **`54.27%` → `75–82%+`**, matching PyTorch's convergence curve.
+
+- [ ] **`ARCH-1` — Overlapping `MaxPool2D` Backprop Fix (`+=` instead of `=`)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/layers/maxpool/pool.c`
+  - **Why:** AlexNet uses `3×3` MaxPool with `stride = 2` (overlapping windows). Currently `maxpool_backprop` overwrites `d_in` with `=`, losing gradients when one pixel wins multiple windows.
+  - **Done when:** `maxpool_backprop` accumulates via `+=` after zeroing `d_in`, verified by `ARCH-4` gradient check on `pool_size = 3, stride = 2`.
+
+- [ ] **`ARCH-2` — Dedicated Optimizer Module (`SGD + Momentum`, `L2 Weight Decay`, `LR Decay`, `Adam`)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/optimizer/optimizer.{h,c}`, `cnn/layers/conv/conv.{h,c}`, `cnn/layers/dense/dense.{h,c}`, `cnn/model/network.{h,c}`
+  - **Why:** Plain SGD stalls or explodes on 5-conv networks like AlexNet. Decoupling gradient accumulation (`d_kernels`, `d_weights`, `d_biases`) from parameter updates (`optimizer_step`) lets us swap optimizers cleanly without touching layer math.
+  - **Scope:**
+    - Store `d_kernels` / `d_weights` / `d_biases` on learnable layers + `zero_grad`.
+    - Remove `lr` parameter from `conv_backprop` and `dense_backprop`.
+    - Implement **SGD + Momentum (`0.9`)**, **L2 Weight Decay (`5e-4` on weights/kernels only, not biases)**, **LR Step / Cosine Decay**, and **Adam**.
+  - **Done when:** CIFAR-10 convergence matches PyTorch `SGD(momentum=0.9, weight_decay=5e-4)` and `Adam`.
+
+- [ ] **`ARCH-3` — Inverted `Dropout` Layer (`train` vs. `eval` Mode)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/layers/dropout/dropout.{h,c}`, `cnn/model/network.{h,c}`
+  - **Why:** Essential for AlexNet's large `4096`-unit Dense layers to prevent memorization.
+  - **Scope:**
+    - `training = 1`: randomly zero activations with probability `p`, scale survivors by `1 / (1 - p)`, cache binary mask for `dropout_backprop`.
+    - `training = 0`: pass activations through unchanged (`network_evaluate` / `network_predict` automatically run in eval mode).
+  - **Done when:** Unit test verifies exact train scaling, backprop mask routing, and identity pass-through in eval mode.
+
+- [ ] **`ARCH-4` — Numerical Gradient Check Suite (CPU Mathematical Oracle)**
+  - **Owner:** Unassigned
+  - **Files:** `tests/test_gradcheck.c`
+  - **Why:** Finite-difference checks `(f(x + ε) - f(x - ε)) / (2ε)` guarantee every layer's forward & backprop math is 100% bug-free *before* porting to CUDA.
+  - **Scope:** Automated finite-difference checks for `Conv2D` (weights, bias, input), `ReLU`, `MaxPool2D` (non-overlapping AND overlapping `3×3 s=2`), `Dense` (weights, bias, input), `Dropout` (fixed mask), and `Softmax + CE`.
+  - **Done when:** All layers pass relative error `< 1e-3` in float32 under `-fsanitize=address,undefined`.
+
+- [ ] **`ARCH-5` — Top-1 & Top-5 Accuracy in `EvalMetrics`**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/model/network.{h,c}`
+  - **Why:** Tiny-ImageNet (200 classes) and ImageNet-1K (1,000 classes) are standardly benchmarked on both **Top-1** and **Top-5** accuracy.
+  - **Done when:** `EvalMetrics` reports `top1_accuracy` and `top5_accuracy` cleanly for any `num_classes >= 1`.
+
+---
+
+## 2. Performance Upgrades *(Custom CUDA GPU Backend — RTX 5070 `sm_120`)*
+
+> **Stage Targets:**
+> - Every CUDA layer matches CPU `cnn_c` oracle to **`~1e-5`**.
+> - Publish a 4-way benchmark on RTX 5070: **Pure C (CPU) vs. Naive CUDA vs. Tiled-GEMM CUDA vs. PyTorch CUDA** (target: **20–50×** over CPU with naive kernels; within **2–5×** of PyTorch cuDNN with custom tiled GEMM).
+
+- [ ] **`PERF-1` — Dual-Backend Switch (`-DUSE_CUDA`) & VRAM `Tensor` Lifecycle**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/tensor/tensor.{h,c}`, `cnn/cuda/cuda_utils.h`, `cnn/model/network.c`
+  - **Scope:**
+    - Keep `cnn.h` and `Network` API identical across CPU and GPU builds (`gcc`/`clang` stays zero-dependency pure C; GPU compiles with `nvcc -arch=sm_120 -DUSE_CUDA`).
+    - Allocate `Tensor->data` in VRAM (`cudaMalloc`) when `USE_CUDA` is enabled; copy only one mini-batch per step (`H2D`) and scalar loss (`D2H`).
+    - Add `CUDA_CHECK(...)` error-checking macro on every CUDA API call and kernel launch.
+  - **Done when:** Empty/minimal forward pass copies a batch `H2D`, runs on GPU, and copies results `D2H` with zero CUDA errors or leaks.
+
+- [ ] **`PERF-2` — Phase 2A: Handwritten Correctness CUDA Kernels (All Layers + Optimizer)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/cuda/` (`conv.cu`, `relu.cu`, `maxpool.cu`, `dense.cu`, `dropout.cu`, `softmax.cu`, `optimizer.cu`)
+  - **Scope:**
+    - Straightforward 1-thread-per-output-element CUDA kernels for forward & backprop of every layer (`atomicAdd` in `maxpool_backprop` and `conv_backprop` `d_in` / `d_kernels`), plus fused GPU `optimizer_step`.
+  - **Done when:** Unit test suite compares every GPU layer's forward & backprop outputs directly against CPU `cnn_c` (`max abs diff < 1e-4`), and MNIST + CIFAR-10 train cleanly on RTX 5070.
+
+- [ ] **`PERF-3` — Phase 2B: High-Performance Kernels (`im2col` + Tiled Shared-Memory GEMM)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/cuda/gemm.cu`, `cnn/cuda/conv.cu`, `cnn/cuda/dense.cu`
+  - **Why:** Naive sliding-window Conv2D is memory-bandwidth bound; `im2col` + tiled `__shared__` GEMM is what actually saturates RTX 5070 FP32 throughput.
+  - **Scope:**
+    - Pre-allocated `im2col` / `col2im` VRAM scratch workspace (still zero per-batch `cudaMalloc`!).
+    - Tiled shared-memory SGEMM kernel (`16×16` or `32×32` tiles, bank-conflict-free) powering both `Conv2D` and `Dense`.
+  - **Done when:** Matches Phase 2A kernel outputs to `1e-4` and delivers major speedup on CIFAR-10 / AlexNet (measured via `PROF-1` and `PROF-2`).
+
+- [ ] **`PERF-4` — Cross-Platform Build System (`Makefile` / `CMakeLists.txt`)**
+  - **Owner:** Unassigned
+  - **Files:** `Makefile` / `CMakeLists.txt`
+  - **Why:** Eliminates hand-typing 10+ `.c`/`.cu` files, builds `libcnn.a` / shared library, and switches cleanly between CPU (`gcc`/`clang`), ASan/UBSan test builds, and GPU (`nvcc -arch=sm_120` with GCC on Linux or MSVC `cl.exe` on Windows).
+  - **Done when:** `make`, `make test`, and `make cuda` all build cleanly.
+
+---
+
+## 3. Benchmarking & Profiling *(Built-in Layer Timer + NVIDIA Nsight)*
+
+> **Design Split:** Don't reinvent GPU hardware counters — combine a **tiny built-in per-layer timer** (for cross-platform CPU/GPU README tables) with **NVIDIA Nsight (`nsys` / `ncu`)** for deep RTX 5070 kernel tuning.
+
+- [ ] **`PROF-1` — Lightweight Per-Layer Profiler (`cnn/profiler/`)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/profiler/profiler.{h,c}`, `cnn/model/network.c`
+  - **Scope:**
+    - Toggleable hook around the single layer loop in `network_forward` and `network_backprop`.
+    - Uses `clock_gettime(CLOCK_MONOTONIC)` on CPU and `cudaEventRecord` / `cudaEventElapsedTime` on GPU.
+    - Prints a clean table: `Layer | Forward (ms) | Backprop (ms) | Total (ms) | % Share | imgs/s | Est. GFLOP/s` (replaces ad-hoc throwaway benchmark scripts!).
+  - **Done when:** Any model (`main.c`, `test_cifar_10.c`, `alexnet.c`) prints per-layer CPU or GPU breakdown with one flag/call.
+
+- [ ] **`PROF-2` — NVIDIA Nsight Systems (`nsys`) & Nsight Compute (`ncu`) Profiling Playbook**
+  - **Owner:** Unassigned
+  - **Files:** `docs/CUDA_PROFILING.md` (or section in `README.md`)
+  - **Scope:**
+    - Use **`nsys`** to inspect end-to-end timeline (CPU↔GPU transfer gaps, kernel launch overhead, stream overlap).
+    - Use **`ncu`** to inspect kernel efficiency (DRAM bandwidth %, FP32 utilization %, shared-memory bank conflicts, warp occupancy) on `conv` and `gemm` kernels before & after `PERF-3`.
+  - **Done when:** Documented repeatable commands + before/after Nsight numbers comparing Naive CUDA vs. Tiled-GEMM CUDA on RTX 5070.
+
+---
+
+## 4. Data Engine & ImageNet-Scale Streaming (`cnn/data_engine/`)
+
+- [ ] **`DATA-1` — On-the-Fly Training Data Augmentation**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/data_engine/dataset.{h,c}`
+  - **Scope:** Random horizontal flip and random crop/shift applied inside `get_batch` **only during training** (never evaluation/prediction). Critical for CIFAR-10 (`75–82%+`) and Tiny-ImageNet.
+
+- [ ] **`DATA-2` — Packer CLI Ergonomics (`pack_cnnd.py`)**
+  - **Owner:** Unassigned
+  - **Files:** `cnn/data_engine/pack_cnnd.py`
+  - **Scope:** Add `--dir` auto-discovery for CIFAR batches (no manually typing 5 `.bin` paths), optional `csv` mode for Kaggle flat-folder + `train.csv` datasets, and one-command `fetch` presets (`mnist`, `cifar10`, `tiny-imagenet`, `imagenette`).
+
+- [ ] **`DATA-3` — 64-Bit Sharded Disk-Streaming `.cnnd` DataLoader + Async GPU Prefetch** *(Prerequisite for Full ImageNet-1K)*
+  - **Owner:** Unassigned
+  - **Files:** `cnn/data_engine/dataset.{h,c}`, `cnn/data_engine/CNND_SPEC.md`
+  - **Why:** Full ImageNet-1K (`1.28M × 224×224×3`) is `~193 GB` `uint8` / `~772 GB` `float32` — cannot preload into RAM, and 32-bit `ftell`/`fseek` on Windows caps single files at `~2.1 GB`.
+  - **Scope:**
+    - Switch file offsets to 64-bit (`fseeko`/`ftello` on POSIX, `_fseeki64`/`_ftelli64` on Windows).
+    - Support reading batches directly from sharded `.cnnd` files on NVMe SSD (`< 4 GB` host RAM).
+    - Background CPU prefetch thread filling pinned host memory (`cudaMallocHost`) while RTX 5070 trains the previous batch on a CUDA stream.
+
+---
+
+## 5. AlexNet & Benchmark Milestones *(Validation Targets)*
+
+- [ ] **`ALEX-1` — AlexNet on Stanford Tiny-ImageNet (`64×64×3`, 200 classes)**
+  - **Depends on:** `ARCH-1..5`, `PERF-1..2`, `DATA-1`
+  - **Files:** `examples/alexnet_tiny_imagenet.c`
+  - **Target:** Train from scratch on RTX 5070 in minutes; reach **~45–55% Top-1 / ~70–75% Top-5** matching an identical PyTorch AlexNet baseline.
+
+- [ ] **`ALEX-2` — Exact 61M-Param `224×224` AlexNet (Pretrained Parity + Imagenette)**
+  - **Depends on:** `WIP-1` (`network_save`/`load`), `ARCH-1..5`, `PERF-2`
+  - **Files:** `examples/alexnet_224.c`, PyTorch weight exporter script
+  - **Targets:**
+    1. Export official `torchvision.models.alexnet` weights → verify Top-1 / Top-5 logits match PyTorch to **`~1e-5`** on real `224×224` ImageNet photos.
+    2. Train from scratch on **Imagenette (`224×224×3`, 10 classes)** to **~75–80%+ Top-1**.
+
+- [ ] **`ALEX-3` — Full ImageNet-1K Training Run (1.28M images, 1,000 classes)**
+  - **Depends on:** `PERF-3` (Tiled GEMM), `DATA-3` (Streaming + Async Prefetch), `ALEX-2`
+  - **Target:** Sustain high RTX 5070 utilization streaming from NVMe SSD in `< 4 GB` host RAM, tracking the 2012 Krizhevsky et al. ballpark (**~55–57% Top-1 / ~78–80% Top-5**).

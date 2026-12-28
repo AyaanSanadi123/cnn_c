@@ -1,0 +1,13 @@
+# 1. Run EVERYTHING (unit + data_engine + integration)
+python tests/run_tests.py
+
+# 2. Run one suite category
+python tests/run_tests.py unit
+python tests/run_tests.py data_engine
+python tests/run_tests.py integration
+
+# 3. Run one specific unit/integration test while working on a single file
+python tests/run_tests.py conv
+python tests/run_tests.py maxpool
+python tests/run_tests.py optimizer
+python tests/run_tests.py network

@@ -12,13 +12,16 @@ Dense *create_dense(int N, int H, int W, int C, int out_features, InitType init)
     layer->in_features = in_features;
     layer->out_features = out_features;
 
-    layer->weights = create_tensor(1, 1, in_features, out_features);
-    layer->biases  = create_tensor(1, 1, 1, out_features); // starts at 0.0f
-    layer->out     = create_tensor(N, 1, 1, out_features);
-    layer->d_in    = create_tensor(N, H, W, C);
-    layer->last_in = NULL;
+    layer->weights   = create_tensor(1, 1, in_features, out_features);
+    layer->biases    = create_tensor(1, 1, 1, out_features); // starts at 0.0f
+    layer->d_weights = create_tensor(1, 1, in_features, out_features);
+    layer->d_biases  = create_tensor(1, 1, 1, out_features);
+    layer->out       = create_tensor(N, 1, 1, out_features);
+    layer->d_in      = create_tensor(N, H, W, C);
+    layer->last_in   = NULL;
 
     if (layer->weights == NULL || layer->biases == NULL ||
+        layer->d_weights == NULL || layer->d_biases == NULL ||
         layer->out == NULL || layer->d_in == NULL) {
         free_dense(layer);
         return NULL;
@@ -45,6 +48,8 @@ void free_dense(Dense *layer) {
 
     free_tensor(layer->weights);
     free_tensor(layer->biases);
+    free_tensor(layer->d_weights);
+    free_tensor(layer->d_biases);
     free_tensor(layer->out);
     free_tensor(layer->d_in);
     // Note: do NOT free layer->last_in; it belongs to the previous layer
@@ -79,47 +84,51 @@ Tensor *dense_forward(Dense *layer, const Tensor *in) {
     return layer->out;
 }
 
-Tensor *dense_backprop(Dense *layer, const Tensor *d_out, real_t lr) {
+Tensor *dense_backprop(Dense *layer, const Tensor *d_out) {
     const Tensor *in = layer->last_in;
     int N = d_out->N;
     int in_f = layer->in_features;
     int out_f = layer->out_features;
 
-    // Phase 1: Compute d_in using the OLD weights (before updating W)
+    // Step 1: Compute d_in using the current weights (weights are not mutated here;
+    // the Optimizer applies updates after backprop completes).
     for (int n = 0; n < N; n++) {
         for (int i = 0; i < in_f; i++) {
             real_t sum = 0.0f;
             for (int j = 0; j < out_f; j++) {
-                real_t grad_out = d_out->data[(size_t)n * out_f + j];
-                real_t w = layer->weights->data[(size_t)i * out_f + j];
-                sum += grad_out * w;
+                size_t d_out_idx = tensor_idx(d_out, n, 0, 0, j);
+                size_t w_idx     = tensor_idx(layer->weights, 0, 0, i, j);
+                sum += d_out->data[d_out_idx] * layer->weights->data[w_idx];
             }
             layer->d_in->data[(size_t)n * in_f + i] = sum;
         }
     }
 
-    // Phase 2: Compute weight gradients and update W
+    // Step 2: Compute weight gradients and store them in layer->d_weights.
     for (int i = 0; i < in_f; i++) {
         for (int j = 0; j < out_f; j++) {
             real_t grad_w = 0.0f;
             for (int n = 0; n < N; n++) {
-                real_t x = in->data[(size_t)n * in_f + i];
-                real_t grad_out = d_out->data[(size_t)n * out_f + j];
-                grad_w += x * grad_out;
+                real_t x         = in->data[(size_t)n * in_f + i];
+                size_t d_out_idx = tensor_idx(d_out, n, 0, 0, j);
+                grad_w += x * d_out->data[d_out_idx];
             }
-            layer->weights->data[(size_t)i * out_f + j] -= lr * grad_w;
+            size_t dw_idx = tensor_idx(layer->d_weights, 0, 0, i, j);
+            layer->d_weights->data[dw_idx] = grad_w;
         }
     }
 
-    // Phase 3: Compute bias gradients and update b
+    // Step 3: Compute bias gradients and store them in layer->d_biases.
     for (int j = 0; j < out_f; j++) {
         real_t grad_b = 0.0f;
         for (int n = 0; n < N; n++) {
-            grad_b += d_out->data[(size_t)n * out_f + j];
+            size_t d_out_idx = tensor_idx(d_out, n, 0, 0, j);
+            grad_b += d_out->data[d_out_idx];
         }
-        layer->biases->data[j] -= lr * grad_b;
+        size_t db_idx = tensor_idx(layer->d_biases, 0, 0, 0, j);
+        layer->d_biases->data[db_idx] = grad_b;
     }
 
-    // Phase 4: Return gradient for the previous layer
+    // Step 4: Return gradient for the previous layer.
     return layer->d_in;
 }

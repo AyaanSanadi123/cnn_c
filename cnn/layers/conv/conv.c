@@ -32,15 +32,18 @@ Conv2D *create_conv(int N, int H, int W, int C,
     layer->stride = stride;
     layer->pad = pad;
 
-    // Step 4: Pre-allocate learnable parameters (kernels, biases) and
-    // reusable forward/backward buffers (out, d_in) once upfront.
-    layer->kernels = create_tensor(num_filters, kernel_size, kernel_size, C);
-    layer->biases  = create_tensor(1, 1, 1, num_filters); // starts at 0.0f
-    layer->out     = create_tensor(N, H_out, W_out, num_filters);
-    layer->d_in    = create_tensor(N, H, W, C);
-    layer->last_in = NULL;
+    // Step 4: Pre-allocate learnable parameters (kernels, biases), their gradient
+    // buffers (d_kernels, d_biases), and reusable forward/backward buffers (out, d_in) once upfront.
+    layer->kernels   = create_tensor(num_filters, kernel_size, kernel_size, C);
+    layer->biases    = create_tensor(1, 1, 1, num_filters); // starts at 0.0f
+    layer->d_kernels = create_tensor(num_filters, kernel_size, kernel_size, C);
+    layer->d_biases  = create_tensor(1, 1, 1, num_filters);
+    layer->out       = create_tensor(N, H_out, W_out, num_filters);
+    layer->d_in      = create_tensor(N, H, W, C);
+    layer->last_in   = NULL;
 
     if (layer->kernels == NULL || layer->biases == NULL ||
+        layer->d_kernels == NULL || layer->d_biases == NULL ||
         layer->out == NULL || layer->d_in == NULL) {
         free_conv(layer);
         return NULL;
@@ -77,6 +80,8 @@ void free_conv(Conv2D *layer) {
     // Note: do NOT free layer->last_in; it is borrowed from the previous layer.
     free_tensor(layer->kernels);
     free_tensor(layer->biases);
+    free_tensor(layer->d_kernels);
+    free_tensor(layer->d_biases);
     free_tensor(layer->out);
     free_tensor(layer->d_in);
 
@@ -226,7 +231,7 @@ static real_t conv_bias_grad(const Tensor *d_out, int f) {
     return grad_b;
 }
 
-Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) { // d_out shape (N, H_out, W_out, num_filters)
+Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out) { // d_out shape (N, H_out, W_out, num_filters)
     const Tensor *in = layer->last_in;
 
     int N     = d_out->N;
@@ -248,7 +253,8 @@ Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) { // d_out 
         }
     }
 
-    // Step 2: Compute d_in using the OLD kernels (MUST happen before updating kernels).
+    // Step 2: Compute d_in using the current kernel weights (weights are not mutated here;
+    // the Optimizer applies updates after backprop completes).
     for (int n = 0; n < N; n++) {
         for (int oh = 0; oh < H_out; oh++) {
             for (int ow = 0; ow < W_out; ow++) {
@@ -261,24 +267,24 @@ Tensor *conv_backprop(Conv2D *layer, const Tensor *d_out, real_t lr) { // d_out 
         }
     }
 
-    // Step 3: Compute each kernel weight's gradient and update kernels via SGD.
+    // Step 3: Compute each kernel weight's gradient and store it in layer->d_kernels.
     for (int f = 0; f < F; f++) {
         for (int kh = 0; kh < layer->kernel_size; kh++) {
             for (int kw = 0; kw < layer->kernel_size; kw++) {
                 for (int ic = 0; ic < C_in; ic++) {
-                    real_t grad_k = conv_kernel_grad(layer, in, d_out, f, kh, kw, ic); // loss of one single float 
-                    size_t k_idx = tensor_idx(layer->kernels, f, kh, kw, ic);
-                    layer->kernels->data[k_idx] -= lr * grad_k; // runs once for every single float in the kernel
+                    real_t grad_k = conv_kernel_grad(layer, in, d_out, f, kh, kw, ic);
+                    size_t k_idx = tensor_idx(layer->d_kernels, f, kh, kw, ic);
+                    layer->d_kernels->data[k_idx] = grad_k;
                 }
             }
         }
     }
 
-    // Step 4: Compute each filter's bias gradient and update biases via SGD.
+    // Step 4: Compute each filter's bias gradient and store it in layer->d_biases.
     for (int f = 0; f < F; f++) {
         real_t grad_b = conv_bias_grad(d_out, f);
-        size_t b_idx = tensor_idx(layer->biases, 0, 0, 0, f);
-        layer->biases->data[b_idx] -= lr * grad_b;
+        size_t b_idx = tensor_idx(layer->d_biases, 0, 0, 0, f);
+        layer->d_biases->data[b_idx] = grad_b;
     }
 
     // Step 5: Return d_in for the previous layer in the network.

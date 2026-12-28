@@ -3,6 +3,7 @@
 
 #include "cnn/tensor/tensor.h"
 #include "cnn/data_engine/dataset.h"
+#include "cnn/optimizer/optimizer.h"
 #include "cnn/layers/conv/conv.h"
 #include "cnn/layers/relu/relu.h"
 #include "cnn/layers/maxpool/pool.h"
@@ -68,14 +69,17 @@ void net_add_maxpool(Network *net, int pool_size, int stride, int pad);
 void net_add_dense(Network *net, int out_features, InitType init);
 void net_add_softmax(Network *net);
 
+// Optimizer binding: registers every Conv2D/Dense weight (decay=1) and bias (decay=0)
+int network_bind_optimizer(Network *net, Optimizer *opt);
+
 // Core passes
 Tensor *network_forward(Network *net, const Tensor *in);
-void network_backprop(Network *net, const int *targets, real_t lr);
+void network_backprop(Network *net, const int *targets);
 
 // High-level training & evaluation over any slice ds->order[start_idx .. start_idx + sample_count - 1]
 // network_train_epoch returns 1 on normal completion, 0 if NaN/Inf/divergence aborted early.
-int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_count,
-                        real_t lr, int log_every_steps);
+int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
+                        int start_idx, int sample_count, int log_every_steps);
 EvalMetrics network_evaluate(Network *net, const Dataset *ds,
                              int start_idx, int sample_count);
 

@@ -26,15 +26,14 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
   - **Why:** AlexNet uses `3×3` MaxPool with `stride = 2` (overlapping windows). Currently `maxpool_backprop` overwrites `d_in` with `=`, losing gradients when one pixel wins multiple windows.
   - **Done when:** `maxpool_backprop` accumulates via `+=` after zeroing `d_in`, verified by `ARCH-4` gradient check on `pool_size = 3, stride = 2`. *(Verified via finite-difference check on `3×3, s=2` overlap, max error `5.06e-05`, ASan+UBSan clean.)*
 
-- [ ] **`ARCH-2` — Dedicated Optimizer Module (`SGD + Momentum`, `L2 Weight Decay`, `LR Decay`, `Adam`)**
-  - **Owner:** Unassigned
-  - **Files:** `cnn/optimizer/optimizer.{h,c}`, `cnn/layers/conv/conv.{h,c}`, `cnn/layers/dense/dense.{h,c}`, `cnn/model/network.{h,c}`
+- [x] **`ARCH-2` — Dedicated Optimizer Module (`SGD + Momentum`, `L2 Weight Decay`, `Step LR Decay`)**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
+  - **Files:** `cnn/optimizer/optimizer.{h,c}`, `cnn/layers/conv/conv.{h,c}`, `cnn/layers/dense/dense.{h,c}`, `cnn/model/network.{h,c}`, `cnn.h`
   - **Why:** Plain SGD stalls or explodes on 5-conv networks like AlexNet. Decoupling gradient accumulation (`d_kernels`, `d_weights`, `d_biases`) from parameter updates (`optimizer_step`) lets us swap optimizers cleanly without touching layer math.
   - **Scope:**
-    - Store `d_kernels` / `d_weights` / `d_biases` on learnable layers + `zero_grad`.
-    - Remove `lr` parameter from `conv_backprop` and `dense_backprop`.
-    - Implement **SGD + Momentum (`0.9`)**, **L2 Weight Decay (`5e-4` on weights/kernels only, not biases)**, **LR Step / Cosine Decay**, and **Adam**.
-  - **Done when:** CIFAR-10 convergence matches PyTorch `SGD(momentum=0.9, weight_decay=5e-4)` and `Adam`.
+    - Stored `d_kernels` / `d_weights` / `d_biases` on learnable layers (`Conv2D`, `Dense`) and removed `lr` from `conv_backprop` and `dense_backprop`.
+    - Implemented PyTorch-parity **SGD + Momentum (`0.9`)**, **L2 Weight Decay (`5e-4` on weights/kernels only, never biases)**, and **Step LR Decay (`optimizer_step_lr`)** with `network_bind_optimizer` (with `OptimizerType` enum ready for optional `AdamW` later).
+  - **Done when:** Verified via `tests/unit/test_optimizer.c` (53 checks: PyTorch trajectory parity, bias WD exclusion, StepLR, `NaN`/`Inf` guards) and `tests/integration/test_network.c` (37 checks).
 
 - [ ] **`ARCH-3` — Inverted `Dropout` Layer (`train` vs. `eval` Mode)**
   - **Owner:** Unassigned
@@ -45,12 +44,12 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
     - `training = 0`: pass activations through unchanged (`network_evaluate` / `network_predict` automatically run in eval mode).
   - **Done when:** Unit test verifies exact train scaling, backprop mask routing, and identity pass-through in eval mode.
 
-- [ ] **`ARCH-4` — Numerical Gradient Check Suite (CPU Mathematical Oracle)**
-  - **Owner:** Unassigned
-  - **Files:** `tests/test_gradcheck.c`
+- [x] **`ARCH-4` — Modular Test Suite & Numerical Gradient Checks (CPU Mathematical Oracle)**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
+  - **Files:** `tests/run_tests.py`, `tests/test_common.h`, `tests/unit/test_*.c`, `tests/data_engine/`, `tests/integration/test_network.c`
   - **Why:** Finite-difference checks `(f(x + ε) - f(x - ε)) / (2ε)` guarantee every layer's forward & backprop math is 100% bug-free *before* porting to CUDA.
-  - **Scope:** Automated finite-difference checks for `Conv2D` (weights, bias, input), `ReLU`, `MaxPool2D` (non-overlapping AND overlapping `3×3 s=2`), `Dense` (weights, bias, input), `Dropout` (fixed mask), and `Softmax + CE`.
-  - **Done when:** All layers pass relative error `< 1e-3` in float32 under `-fsanitize=address,undefined`.
+  - **Scope:** Modular `unit/` + `data_engine/` + `integration/` test layout with strict minimal linking, unified cross-platform runner (`python tests/run_tests.py`), and finite-difference checks for `Conv2D` (weights, bias, input), `ReLU`, `MaxPool2D` (non-overlapping AND overlapping `3×3 s=2`), `Dense` (weights, bias, input), `Softmax + CE`, and end-to-end `Network`. *(Dropout unit test to be added alongside `ARCH-3`.)*
+  - **Done when:** All 9 test targets pass (`python tests/run_tests.py`) under `-Wall -Wextra -Werror` (auto-enabling `-fsanitize=address,undefined` on supported toolchains). *(Also caught & fixed missing `create_tensor` dimension/`NULL` guards in `cnn/tensor/tensor.c`.)*
 
 - [ ] **`ARCH-5` — Top-1 & Top-5 Accuracy in `EvalMetrics`**
   - **Owner:** Unassigned

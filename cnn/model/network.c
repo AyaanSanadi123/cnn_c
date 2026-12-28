@@ -238,9 +238,65 @@ Tensor *network_forward(Network *net, const Tensor *in) {
     return out;
 }
 
-void network_backprop(Network *net, const int *targets, real_t lr) {
+int network_bind_optimizer(Network *net, Optimizer *opt) {
+    // Step 1: Validate that both handles are valid and the network finished building cleanly.
+    if (net == NULL || opt == NULL || net->build_failed == 1 || net->num_layers <= 0) {
+        return 0;
+    }
+
+    // Step 2: Count how many learnable tensors this network needs so we fail cleanly
+    // before mutating opt if capacity would be exceeded.
+    int needed_slots = 0;
+    for (int i = 0; i < net->num_layers; i++) {
+        LayerType type = net->layers[i].type;
+        if (type == LAYER_CONV || type == LAYER_DENSE) {
+            needed_slots += 2;
+        }
+    }
+    if (needed_slots == 0 || opt->num_params + needed_slots > MAX_OPT_PARAMS) {
+        return 0;
+    }
+
+    // Step 3: Walk every layer and register learnable tensors with the optimizer.
+    // Weight decay is enabled (1) for kernels/weights and disabled (0) for biases.
+    for (int i = 0; i < net->num_layers; i++) {
+        LayerNode *node = &net->layers[i];
+        switch (node->type) {
+            case LAYER_CONV: {
+                Conv2D *conv = node->data.conv;
+                if (optimizer_add_param(opt, conv->kernels, conv->d_kernels, 1) == 0) {
+                    return 0;
+                }
+                if (optimizer_add_param(opt, conv->biases, conv->d_biases, 0) == 0) {
+                    return 0;
+                }
+                break;
+            }
+            case LAYER_DENSE: {
+                Dense *dense = node->data.dense;
+                if (optimizer_add_param(opt, dense->weights, dense->d_weights, 1) == 0) {
+                    return 0;
+                }
+                if (optimizer_add_param(opt, dense->biases, dense->d_biases, 0) == 0) {
+                    return 0;
+                }
+                break;
+            }
+            case LAYER_RELU:
+            case LAYER_MAXPOOL:
+            case LAYER_SOFTMAX:
+                // Non-learnable layers have no parameters to register.
+                break;
+        }
+    }
+
+    return 1;
+}
+
+void network_backprop(Network *net, const int *targets) {
     // Step 1: Walk backward in exact reverse order [num_layers - 1 .. 0].
     // Softmax initiates the gradient from the true class labels (targets).
+    // Layers only compute and store gradients; weights remain untouched until optimizer_step().
     Tensor *grad = NULL;
 
     for (int i = net->num_layers - 1; i >= 0; i--) {
@@ -250,7 +306,7 @@ void network_backprop(Network *net, const int *targets, real_t lr) {
                 grad = softmax_backprop(node->data.softmax, targets);
                 break;
             case LAYER_DENSE:
-                grad = dense_backprop(node->data.dense, grad, lr);
+                grad = dense_backprop(node->data.dense, grad);
                 break;
             case LAYER_MAXPOOL:
                 grad = maxpool_backprop(node->data.pool, grad);
@@ -259,7 +315,7 @@ void network_backprop(Network *net, const int *targets, real_t lr) {
                 grad = relu_backward(node->data.relu, grad);
                 break;
             case LAYER_CONV:
-                grad = conv_backprop(node->data.conv, grad, lr);
+                grad = conv_backprop(node->data.conv, grad);
                 break;
         }
     }
@@ -364,10 +420,14 @@ static int network_validate_dataset(const Network *net, const Dataset *ds,
     return 1;
 }
 
-int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_count,
-                        real_t lr, int log_every_steps) {
+int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
+                        int start_idx, int sample_count, int log_every_steps) {
     // Step 0: Run the entry gate check once before touching any batches.
     if (network_validate_dataset(net, ds, start_idx, sample_count) == 0) {
+        return 0;
+    }
+    if (opt == NULL || opt->num_params <= 0) {
+        fprintf(stderr, "Network error: Optimizer is NULL or has no bound parameters (call network_bind_optimizer first).\n");
         return 0;
     }
 
@@ -386,7 +446,7 @@ int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_cou
         int batch_start = start_idx + step * batch_size;
         get_batch(ds, batch_start, batch_size, net->batch_images, net->batch_labels);
 
-        // Forward pass + batch scoring
+        // Phase 1: Forward pass + batch scoring
         Tensor *probs = network_forward(net, net->batch_images);
         real_t batch_loss = 0.0f;
         int batch_correct = 0;
@@ -397,8 +457,11 @@ int network_train_epoch(Network *net, Dataset *ds, int start_idx, int sample_cou
             return 0;
         }
 
-        // Backward pass + SGD weight update
-        network_backprop(net, net->batch_labels, lr);
+        // Phase 2: Backward pass (computes gradients without mutating weights)
+        network_backprop(net, net->batch_labels);
+
+        // Phase 3: Optimizer step (updates momentum buffers and weights/biases)
+        optimizer_step(opt);
 
         window_loss += batch_loss;
         window_correct += batch_correct;

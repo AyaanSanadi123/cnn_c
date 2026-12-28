@@ -9,6 +9,8 @@ typedef struct {
 
     Tensor *weights;       // shape: (1, 1, in_features, out_features)
     Tensor *biases;        // shape: (1, 1, 1, out_features)
+    Tensor *d_weights;     // shape: (1, 1, in_features, out_features) weight gradients
+    Tensor *d_biases;      // shape: (1, 1, 1, out_features) bias gradients
 
     Tensor *out;           // shape: (N, 1, 1, out_features)
     Tensor *d_in;          // shape: (N, H, W, C)
@@ -23,6 +25,6 @@ typedef enum {
 Dense *create_dense(int N, int H, int W, int C, int out_features, InitType init);
 void free_dense(Dense *layer);
 Tensor *dense_forward(Dense *layer, const Tensor *in);
-Tensor *dense_backprop(Dense *layer, const Tensor *d_out, real_t lr);
+Tensor *dense_backprop(Dense *layer, const Tensor *d_out);
 
 #endif

@@ -114,9 +114,37 @@ python3 cnn/data_engine/pack_cnnd.py idx --images datasets/t10k-images-idx3-ubyt
 ### 2. Compile & Run
 
 ```powershell
-gcc -O3 -march=native -I. -Wall -Wextra main.c cnn/model/network.c cnn/tensor/tensor.c cnn/layers/relu/relu.c cnn/layers/maxpool/pool.c cnn/layers/dense/dense.c cnn/layers/softmax/softmax.c cnn/layers/conv/conv.c cnn/data_engine/dataset.c -lm -o cnn.exe
+gcc -O3 -march=native -I. -Wall -Wextra main.c cnn/model/network.c cnn/optimizer/optimizer.c cnn/tensor/tensor.c cnn/layers/relu/relu.c cnn/layers/maxpool/pool.c cnn/layers/dense/dense.c cnn/layers/softmax/softmax.c cnn/layers/conv/conv.c cnn/data_engine/dataset.c -lm -o cnn.exe
 .\cnn.exe
 ```
+
+### 3. Running Tests
+
+The `tests/` directory mirrors `cnn/` and is split into three levels:
+- **`tests/unit/`** — Isolated single-module tests (`tensor`, `conv`, `relu`, `maxpool`, `dense`, `softmax`, `optimizer`) compiled with strict minimal linking (each links only its own `.c` file + `tensor.c`) and finite-difference gradient checks.
+- **`tests/data_engine/`** — Packer CLI tests, 149 C gatekeeper/stress checks, and compile-time opaque encapsulation tests (`Dataset` / `Sample`).
+- **`tests/integration/`** — End-to-end `Network` + `Optimizer` + `Dataset` training, StepLR decay, divergence abort, and full-network gradient checks.
+
+Run everything, one suite, or a single test with `tests/run_tests.py` (compiles into a temp directory and auto-enables `-fsanitize=address,undefined` when supported by your toolchain):
+
+```bash
+# Run the entire test suite (unit + data_engine + integration)
+python3 tests/run_tests.py
+
+# Run one suite category
+python3 tests/run_tests.py unit
+python3 tests/run_tests.py data_engine
+python3 tests/run_tests.py integration
+
+# Run one or more specific tests while working on a single module
+python3 tests/run_tests.py conv
+python3 tests/run_tests.py maxpool optimizer
+python3 tests/run_tests.py network
+
+# List all available suites and test targets
+python3 tests/run_tests.py --list
+```
+*(On Windows PowerShell, replace `python3` with `python`.)*
 
 ---
 
@@ -129,17 +157,23 @@ cnn_c/
 ├── cnn/
 │   ├── tensor/                  # Core NHWC Tensor struct & inline tensor_idx helper
 │   ├── data_engine/             # Opaque Dataset/Sample gatekeeper, .cnnd loader, pack_cnnd.py & CNND_SPEC.md
+│   ├── optimizer/               # Dedicated SGD + Momentum + L2 Weight Decay + StepLR optimizer
 │   ├── layers/
 │   │   ├── conv/                # Conv2D layer (He init, sliding-window forward & backprop)
 │   │   ├── relu/                # ReLU activation layer
-│   │   ├── maxpool/             # MaxPool2D layer with argmax routing cache
+│   │   ├── maxpool/             # MaxPool2D layer with argmax routing cache (supports overlapping +=)
 │   │   ├── dense/               # Fully-connected layer (He / Xavier init)
 │   │   └── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
 │   └── model/                   # Sequential Network container, auto-shape tracking & entry gate
 ├── examples/
 │   └── test_cifar_10.c          # Standalone RGB CIFAR-10 verification harness
 ├── datasets/                    # Download scripts + git-ignored .cnnd / raw dataset binaries
-├── tests/                       # Standalone C & Python test suites (149 C checks + encapsulation tests)
+├── tests/
+│   ├── run_tests.py             # Unified cross-platform test runner (all / suite / single target)
+│   ├── test_common.h            # Shared lightweight assertion & summary macros
+│   ├── unit/                    # Isolated module tests (tensor, conv, relu, maxpool, dense, softmax, optimizer)
+│   ├── data_engine/             # .cnnd packer, 149 C gatekeeper/stress tests & encapsulation checks
+│   └── integration/             # End-to-end Network + Optimizer + Dataset integration tests
 ├── TASKS.md                     # Categorized engineering task board (v2: AlexNet & Custom CUDA)
 └── IMPROVEMENTS.md              # High-level roadmap & architectural notes
 ```

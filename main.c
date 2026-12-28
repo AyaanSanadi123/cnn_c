@@ -7,6 +7,10 @@
 #define BATCH_SIZE    16
 #define EPOCHS        3
 #define LEARNING_RATE 0.005f
+#define MOMENTUM      0.0f   // set to 0.9f for SGD + Momentum
+#define WEIGHT_DECAY  0.0f   // set to 5e-4f for L2 weight decay (weights/kernels only)
+#define LR_STEP_SIZE  0      // set > 0 (e.g. 30) to multiply lr by LR_GAMMA every N epochs
+#define LR_GAMMA      0.1f
 
 #define TRAIN_CNND_PATH "datasets/train.cnnd"
 #define TEST_CNND_PATH  "datasets/test.cnnd"
@@ -85,21 +89,34 @@ int main(void) {
     }
     network_summary(net);
 
-    // Step 4: Train for EPOCHS epochs and time the training phase.
+    // Step 4: Create the SGD optimizer and bind all learnable layers in the network.
+    Optimizer *opt = create_sgd_optimizer(LEARNING_RATE, MOMENTUM, WEIGHT_DECAY,
+                                          LR_STEP_SIZE, LR_GAMMA);
+    if (opt == NULL || network_bind_optimizer(net, opt) == 0) {
+        fprintf(stderr, "Error: Failed to create or bind Optimizer.\n");
+        free_optimizer(opt);
+        free_network(net);
+        free_dataset(train_ds);
+        free_dataset(test_ds);
+        return 1;
+    }
+
+    // Step 5: Train for EPOCHS epochs and time the training phase.
     double train_start = now_sec();
     for (int epoch = 0; epoch < EPOCHS; epoch++) {
-        printf("--- Epoch %d / %d ---\n", epoch + 1, EPOCHS);
+        printf("--- Epoch %d / %d (lr = %.6f) ---\n", epoch + 1, EPOCHS, opt->lr);
         fflush(stdout);
 
-        int ok = network_train_epoch(net, train_ds, 0, dataset_count(train_ds), LEARNING_RATE, 100);
+        int ok = network_train_epoch(net, opt, train_ds, 0, dataset_count(train_ds), 100);
         if (ok == 0) {
             fprintf(stderr, "Training aborted early due to NaN/Inf/diverging loss.\n");
             break;
         }
+        optimizer_step_lr(opt);
     }
     double train_end = now_sec();
 
-    // Step 5: Evaluate on the unseen test set and time the test phase.
+    // Step 6: Evaluate on the unseen test set and time the test phase.
     printf("\n--- Testing the CNN ---\n");
     double test_start = now_sec();
     EvalMetrics test = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
@@ -115,7 +132,8 @@ int main(void) {
     printf("Testing time:  %.2f s\n", test_sec);
     printf("Total time:    %.2f s\n", train_sec + test_sec);
 
-    // Step 6: Free all allocated memory cleanly before exiting.
+    // Step 7: Free all allocated memory cleanly before exiting.
+    free_optimizer(opt);
     free_network(net);
     free_dataset(train_ds);
     free_dataset(test_ds);

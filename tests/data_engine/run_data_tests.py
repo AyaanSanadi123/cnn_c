@@ -16,9 +16,28 @@ import subprocess
 import sys
 import tempfile
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PACKER = os.path.join(REPO_ROOT, "cnn", "data_engine", "pack_cnnd.py")
-TEST_C = os.path.join(REPO_ROOT, "tests", "test_data.c")
+TEST_C = os.path.join(REPO_ROOT, "tests", "data_engine", "test_data.c")
+
+
+def find_compiler():
+    for cc in ("cc", "gcc", "clang"):
+        if shutil.which(cc):
+            return cc
+    raise RuntimeError("No C compiler found on PATH (tried cc, gcc, clang).")
+
+
+def supports_sanitizers(cc, tmp_dir):
+    probe_c = os.path.join(tmp_dir, "_asan_probe.c")
+    probe_bin = os.path.join(tmp_dir, "_asan_probe")
+    with open(probe_c, "w", encoding="utf-8") as f:
+        f.write("int main(void) { return 0; }\n")
+    proc = subprocess.run(
+        [cc, "-fsanitize=address,undefined", probe_c, "-o", probe_bin],
+        cwd=REPO_ROOT, capture_output=True, text=True
+    )
+    return proc.returncode == 0
 
 CNND_HEADER_FMT = ">4sBBBBiiiiii"
 
@@ -252,7 +271,7 @@ def test_optional_npy_mode(tmp_dir):
     print("  [Pass] npy mode (NumPy) + NCHW->NHWC + string labels & --classes-from")
 
 
-def test_opaque_encapsulation(tmp_dir):
+def test_opaque_encapsulation(cc, tmp_dir):
     print("[Suite 5] Compile-time opaque encapsulation checks (must FAIL to compile)...")
     illegal_snippets = {
         "mutate_ds_count": '#include "cnn/data_engine/dataset.h"\nvoid f(Dataset *d){ d->count = 0; }\n',
@@ -265,7 +284,7 @@ def test_opaque_encapsulation(tmp_dir):
         with open(src, "w", encoding="utf-8") as f:
             f.write(code)
         proc = subprocess.run(
-            ["cc", "-I.", "-fsyntax-only", src],
+            [cc, "-I.", "-fsyntax-only", src],
             cwd=REPO_ROOT, capture_output=True, text=True
         )
         if proc.returncode == 0:
@@ -276,23 +295,29 @@ def test_opaque_encapsulation(tmp_dir):
 def main():
     tmp_dir = tempfile.mkdtemp(prefix="cnn_c_data_tests_")
     try:
+        cc = find_compiler()
+        use_san = supports_sanitizers(cc, tmp_dir)
         build_fixtures(tmp_dir)
 
-        # Compile tests/test_data.c linking ONLY cnn/data_engine/dataset.c + cnn/tensor/tensor.c
-        test_bin = os.path.join(tmp_dir, "test_data")
-        compile_cmd = [
-            "cc", "-O1", "-g", "-fsanitize=address,undefined",
+        # Compile tests/data_engine/test_data.c linking ONLY cnn/data_engine/dataset.c + cnn/tensor/tensor.c
+        ext = ".exe" if os.name == "nt" else ""
+        test_bin = os.path.join(tmp_dir, "test_data" + ext)
+        compile_cmd = [cc, "-O1", "-g"]
+        if use_san:
+            compile_cmd.append("-fsanitize=address,undefined")
+        compile_cmd.extend([
             "-I.", "-Wall", "-Wextra", "-Werror",
             TEST_C, "cnn/data_engine/dataset.c", "cnn/tensor/tensor.c",
             "-lm", "-o", test_bin,
-        ]
-        print("[Build] Compiling tests/test_data.c with ASan + UBSan (-Wall -Wextra -Werror)...")
+        ])
+        san_label = "with ASan + UBSan" if use_san else "without sanitizers (unsupported on this toolchain)"
+        print(f"[Build] Compiling tests/data_engine/test_data.c ({cc}, {san_label})...")
         subprocess.check_call(compile_cmd, cwd=REPO_ROOT)
 
         print("[Run] Executing C unit, gatekeeper & stress tests...")
         subprocess.check_call([test_bin, tmp_dir], cwd=REPO_ROOT)
 
-        test_opaque_encapsulation(tmp_dir)
+        test_opaque_encapsulation(cc, tmp_dir)
         print("\nALL DATA ENGINE TESTS PASSED!")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

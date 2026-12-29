@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include "tests/test_common.h"
 #include "cnn.h"
@@ -287,6 +288,10 @@ static void test_end_to_end_training_and_divergence(const char *cnnd_path) {
     TEST_CHECK(network_bind_optimizer(net, opt) == 1, "bind optimizer for training");
 
     EvalMetrics before = network_evaluate(net, ds, 0, dataset_count(ds));
+    TEST_CHECK(before.diverged == 0, "initial evaluation did not diverge");
+    TEST_CHECK(before.top5_correct == before.total, "3-class dataset always has 100% Top-5 hits");
+    TEST_NEAR(before.top5_accuracy, 100.0f, 1e-5f, "3-class dataset Top-5 accuracy is 100% before training");
+
     for (int ep = 0; ep < 10; ep++) {
         int ok = network_train_epoch(net, opt, ds, 0, dataset_count(ds), 0);
         TEST_CHECK(ok == 1, "epoch completes without divergence");
@@ -295,7 +300,8 @@ static void test_end_to_end_training_and_divergence(const char *cnnd_path) {
     EvalMetrics after = network_evaluate(net, ds, 0, dataset_count(ds));
 
     TEST_CHECK(after.diverged == 0, "evaluation did not diverge");
-    TEST_CHECK(after.accuracy >= 95.0f, "synthetic dataset reaches >= 95% accuracy");
+    TEST_CHECK(after.top1_accuracy >= 95.0f, "synthetic dataset reaches >= 95% Top-1 accuracy");
+    TEST_NEAR(after.top5_accuracy, 100.0f, 1e-5f, "3-class dataset Top-5 accuracy is 100% after training");
     TEST_CHECK(after.loss < before.loss * 0.2f, "loss drops sharply after 10 epochs");
     TEST_NEAR(opt->lr, 0.05f * 0.5f * 0.5f, 1e-6f, "StepLR decayed twice over 10 epochs (step=5)");
 
@@ -311,11 +317,134 @@ static void test_end_to_end_training_and_divergence(const char *cnnd_path) {
     free_dataset(ds);
 }
 
+static void write_be32(FILE *f, uint32_t val) {
+    unsigned char b[4];
+    b[0] = (unsigned char)((val >> 24) & 0xFFu);
+    b[1] = (unsigned char)((val >> 16) & 0xFFu);
+    b[2] = (unsigned char)((val >> 8)  & 0xFFu);
+    b[3] = (unsigned char)(val & 0xFFu);
+    fwrite(b, 1, 4, f);
+}
+
+// Helper: creates a tiny 10-sample (1x1x1, 10-class) .cnnd with labels 0..9.
+static int write_10class_cnnd(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        return 0;
+    }
+
+    // Header (32 bytes): magic, version=1, layout=0 (NHWC), pixel_type=0, reserved=0
+    unsigned char prefix[8] = {'C', 'N', 'N', 'D', 1, 0, 0, 0};
+    fwrite(prefix, 1, 8, f);
+    write_be32(f, 10u); // N
+    write_be32(f, 1u);  // H
+    write_be32(f, 1u);  // W
+    write_be32(f, 1u);  // C
+    write_be32(f, 10u); // num_classes
+    write_be32(f, 0u);  // class_names_bytes
+
+    // 10 pixels (1x1x1 each)
+    for (int i = 0; i < 10; i++) {
+        unsigned char px = 128;
+        fwrite(&px, 1, 1, f);
+    }
+
+    // 10 labels: 0, 1, 2, ..., 9
+    for (uint32_t lbl = 0; lbl < 10u; lbl++) {
+        write_be32(f, lbl);
+    }
+
+    fclose(f);
+    return 1;
+}
+
+static void test_network_top1_and_top5_metrics(const char *cnnd_path) {
+    // Step 1: Write and load a deterministic 10-class dataset with labels 0..9.
+    char ten_class_path[1024];
+    snprintf(ten_class_path, sizeof(ten_class_path), "%s.top5_10c", cnnd_path);
+    TEST_CHECK(write_10class_cnnd(ten_class_path) == 1, "write 10-class .cnnd fixture");
+
+    Dataset *ds = load_cnnd_dataset(ten_class_path);
+    TEST_CHECK(ds != NULL, "load 10-class .cnnd fixture");
+    if (ds == NULL) {
+        remove(ten_class_path);
+        return;
+    }
+
+    // Step 2: Build a 1x1x1 -> Dense(10) -> Softmax network with weights = 0 so
+    // the Softmax logits are controlled solely by dense->biases.
+    Network *net = create_network(5, 1, 1, 1);
+    net_add_dense(net, 10, INIT_XAVIER);
+    net_add_softmax(net);
+    TEST_CHECK(net != NULL && net->build_failed == 0, "build 10-class metric test network");
+
+    Dense *dense = net->layers[0].data.dense;
+    for (int c = 0; c < 10; c++) {
+        size_t w_idx = tensor_idx(dense->weights, 0, 0, 0, c);
+        dense->weights->data[w_idx] = 0.0f;
+    }
+
+    // Step 3: Exact rank boundary test — biases = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].
+    // Label 0 -> rank 0 (Top-1 & Top-5); Labels 1..4 -> ranks 1..4 (Top-5 only);
+    // Labels 5..9 -> ranks 5..9 (neither).
+    for (int c = 0; c < 10; c++) {
+        size_t b_idx = tensor_idx(dense->biases, 0, 0, 0, c);
+        dense->biases->data[b_idx] = (real_t)(10 - c);
+    }
+
+    EvalMetrics m1 = network_evaluate(net, ds, 0, dataset_count(ds));
+    TEST_CHECK(m1.diverged == 0, "10-class rank boundary evaluation does not diverge");
+    TEST_CHECK(m1.total == 10, "evaluated all 10 samples across 2 batches of 5");
+    TEST_CHECK(m1.top1_correct == 1, "exact Top-1 hit count == 1 (label 0 only)");
+    TEST_CHECK(m1.top5_correct == 5, "exact Top-5 hit count == 5 (labels 0..4, excludes rank 5)");
+    TEST_NEAR(m1.top1_accuracy, 10.0f, 1e-5f, "exact Top-1 accuracy == 10.0%");
+    TEST_NEAR(m1.top5_accuracy, 50.0f, 1e-5f, "exact Top-5 accuracy == 50.0%");
+
+    // Step 4: Non-monotonic class order — top 5 classes are {7, 2, 9, 4, 8} (7 is #1).
+    real_t custom_logits[10] = {1.0f, 2.0f, 15.0f, 3.0f, 13.0f, 4.0f, 5.0f, 20.0f, 12.0f, 14.0f};
+    for (int c = 0; c < 10; c++) {
+        size_t b_idx = tensor_idx(dense->biases, 0, 0, 0, c);
+        dense->biases->data[b_idx] = custom_logits[c];
+    }
+
+    EvalMetrics m2 = network_evaluate(net, ds, 0, dataset_count(ds));
+    TEST_CHECK(m2.top1_correct == 1, "non-monotonic Top-1 hit count == 1 (class 7)");
+    TEST_CHECK(m2.top5_correct == 5, "non-monotonic Top-5 hit count == 5 ({7,2,9,4,8})");
+    TEST_NEAR(m2.top1_accuracy, 10.0f, 1e-5f, "non-monotonic Top-1 accuracy == 10.0%");
+    TEST_NEAR(m2.top5_accuracy, 50.0f, 1e-5f, "non-monotonic Top-5 accuracy == 50.0%");
+
+    // Step 5: All-equal tie-breaker — all biases = 0.0f -> uniform 0.10 probabilities.
+    // Lower class index ranks ahead, so labels 0 (Top-1) and 0..4 (Top-5) win — never 100%.
+    for (int c = 0; c < 10; c++) {
+        size_t b_idx = tensor_idx(dense->biases, 0, 0, 0, c);
+        dense->biases->data[b_idx] = 0.0f;
+    }
+
+    EvalMetrics tie = network_evaluate(net, ds, 0, dataset_count(ds));
+    TEST_CHECK(tie.diverged == 0, "all-equal tie evaluation does not diverge");
+    TEST_CHECK(tie.top1_correct == 1, "tie-breaker gives Top-1 == 1/10 (not 10/10)");
+    TEST_CHECK(tie.top5_correct == 5, "tie-breaker gives Top-5 == 5/10 (not 10/10)");
+    TEST_NEAR(tie.top1_accuracy, 10.0f, 1e-5f, "tie-breaker Top-1 accuracy == 10.0%");
+    TEST_NEAR(tie.top5_accuracy, 50.0f, 1e-5f, "tie-breaker Top-5 accuracy == 50.0%");
+
+    // Step 6: Invalid evaluation slice returns zeroed Top-1/Top-5 fields and diverged = 1.
+    EvalMetrics bad = network_evaluate(net, ds, -1, 10);
+    TEST_CHECK(bad.diverged == 1, "invalid slice sets diverged == 1");
+    TEST_CHECK(bad.top1_correct == 0 && bad.top5_correct == 0, "invalid slice zeroes hit counts");
+    TEST_NEAR(bad.top1_accuracy, 0.0f, 1e-6f, "invalid slice zeroes top1_accuracy");
+    TEST_NEAR(bad.top5_accuracy, 0.0f, 1e-6f, "invalid slice zeroes top5_accuracy");
+
+    free_network(net);
+    free_dataset(ds);
+    remove(ten_class_path);
+}
+
 int main(int argc, char **argv) {
     test_network_shape_tracking_and_sticky_errors();
     test_network_bind_and_full_gradcheck();
     if (argc >= 2) {
         test_network_dropout_train_vs_eval(argv[1]);
+        test_network_top1_and_top5_metrics(argv[1]);
         test_end_to_end_training_and_divergence(argv[1]);
     } else {
         fprintf(stderr, "Usage: %s <synthetic_cnnd_path>\n", argv[0]);

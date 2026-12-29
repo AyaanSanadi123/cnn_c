@@ -122,8 +122,9 @@ int main(void) {
     EvalMetrics test = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
     double test_end = now_sec();
 
-    printf("Test Loss:     %.4f\n", test.loss);
-    printf("Test Accuracy: %.2f%% (%d / %d)\n", test.accuracy, test.correct, test.total);
+    printf("Test Loss:           %.4f\n", test.loss);
+    printf("Test Top-1 Accuracy: %.2f%% (%d / %d)\n", test.top1_accuracy, test.top1_correct, test.total);
+    printf("Test Top-5 Accuracy: %.2f%% (%d / %d)\n", test.top5_accuracy, test.top5_correct, test.total);
 
     double train_sec = train_end - train_start;
     double test_sec  = test_end - test_start;

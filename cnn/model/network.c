@@ -378,14 +378,17 @@ void network_backprop(Network *net, const int *targets) {
     }
 }
 
-// File-local helper: computes mean cross-entropy loss and correct prediction count
+// File-local helper: computes mean cross-entropy loss, Top-1 hit count, and Top-5 hit count
 // for one batch of Softmax output probabilities against batch_labels.
 static void score_batch(const Tensor *probs, const int *batch_labels,
-                        real_t *out_mean_loss, int *out_correct) {
+                        real_t *out_mean_loss,
+                        int *out_top1_correct,
+                        int *out_top5_correct) {
     int N = probs->N;
     int num_classes = probs->C;
     real_t total_loss = 0.0f;
-    int correct_count = 0;
+    int top1_count = 0;
+    int top5_count = 0;
 
     for (int n = 0; n < N; n++) {
         int true_label = batch_labels[n];
@@ -395,27 +398,37 @@ static void score_batch(const Tensor *probs, const int *batch_labels,
         real_t prob_true = probs->data[true_idx];
         total_loss += -logf(prob_true + 1e-7f);
 
-        // Step 2: Argmax over all class probabilities to find the predicted digit.
-        int pred_label = 0;
-        size_t first_idx = tensor_idx(probs, n, 0, 0, 0);
-        real_t max_prob = probs->data[first_idx];
+        // Step 2: Count how many classes rank ahead of true_label (0-indexed rank).
+        // Skip ranking if prob_true is NaN/Inf so diverged outputs cannot score hits.
+        if (isfinite(prob_true)) {
+            int rank = 0;
+            for (int c = 0; c < num_classes; c++) {
+                size_t c_idx = tensor_idx(probs, n, 0, 0, c);
+                real_t prob_c = probs->data[c_idx];
 
-        for (int c = 1; c < num_classes; c++) {
-            size_t c_idx = tensor_idx(probs, n, 0, 0, c);
-            real_t prob_c = probs->data[c_idx];
-            if (prob_c > max_prob) {
-                max_prob = prob_c;
-                pred_label = c;
+                if (prob_c > prob_true) {
+                    rank += 1;
+                } else if (prob_c == prob_true && c < true_label) {
+                    // Deterministic tie-breaker: lower class index ranks ahead (matches argmax).
+                    rank += 1;
+                }
             }
-        }
 
-        if (pred_label == true_label) {
-            correct_count += 1;
+            if (rank == 0) {
+                top1_count += 1;
+            }
+            if (rank < 5) {
+                top5_count += 1;
+            }
         }
     }
 
+    // Step 3: Write batch mean loss and Top-1 / Top-5 hit counts.
     *out_mean_loss = total_loss / (real_t)N;
-    *out_correct = correct_count;
+    *out_top1_correct = top1_count;
+    if (out_top5_correct != NULL) {
+        *out_top5_correct = top5_count;
+    }
 }
 
 // File-local entry gate: validates once per epoch/evaluation that the Dataset's
@@ -498,7 +511,8 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
     int num_batches = sample_count / batch_size;
 
     real_t window_loss = 0.0f;
-    int window_correct = 0;
+    int window_top1_correct = 0;
+    int window_top5_correct = 0;
 
     // Step 2: Iterate batch by batch through the training slice.
     for (int step = 0; step < num_batches; step++) {
@@ -508,8 +522,10 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
         // Phase 1: Forward pass + batch scoring
         Tensor *probs = network_forward(net, net->batch_images);
         real_t batch_loss = 0.0f;
-        int batch_correct = 0;
-        score_batch(probs, net->batch_labels, &batch_loss, &batch_correct);
+        int batch_top1_correct = 0;
+        int batch_top5_correct = 0;
+        score_batch(probs, net->batch_labels, &batch_loss,
+                    &batch_top1_correct, &batch_top5_correct);
 
         // Step 3: Divergence guard — abort immediately on NaN, Inf, or exploding loss.
         if (isnan(batch_loss) || isinf(batch_loss) || batch_loss > DIVERGE_LOSS_LIMIT) {
@@ -523,18 +539,22 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
         optimizer_step(opt);
 
         window_loss += batch_loss;
-        window_correct += batch_correct;
+        window_top1_correct += batch_top1_correct;
+        window_top5_correct += batch_top5_correct;
 
         // Step 4: Optionally print rolling metrics every log_every_steps batches.
         if (log_every_steps > 0 && (step + 1) % log_every_steps == 0) {
             real_t avg_loss = window_loss / (real_t)log_every_steps;
-            real_t acc = ((real_t)window_correct / (real_t)(log_every_steps * batch_size)) * 100.0f;
-            printf("[Step %4d / %d] Past %d batches: Average Loss %.4f | Accuracy: %.2f%%\n",
-                   step + 1, num_batches, log_every_steps, avg_loss, acc);
+            real_t window_samples = (real_t)(log_every_steps * batch_size);
+            real_t top1_acc = ((real_t)window_top1_correct / window_samples) * 100.0f;
+            real_t top5_acc = ((real_t)window_top5_correct / window_samples) * 100.0f;
+            printf("[Step %4d / %d] Past %d batches: Average Loss %.4f | Top-1: %.2f%% | Top-5: %.2f%%\n",
+                   step + 1, num_batches, log_every_steps, avg_loss, top1_acc, top5_acc);
             fflush(stdout);
 
             window_loss = 0.0f;
-            window_correct = 0;
+            window_top1_correct = 0;
+            window_top5_correct = 0;
         }
     }
 
@@ -547,8 +567,10 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
     if (network_validate_dataset(net, ds, start_idx, sample_count) == 0) {
         EvalMetrics err;
         err.loss = 999.0f;
-        err.accuracy = 0.0f;
-        err.correct = 0;
+        err.top1_accuracy = 0.0f;
+        err.top5_accuracy = 0.0f;
+        err.top1_correct = 0;
+        err.top5_correct = 0;
         err.total = 0;
         err.diverged = 1;
         return err;
@@ -562,7 +584,8 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
     int total_evaluated = num_batches * batch_size;
 
     real_t total_loss = 0.0f;
-    int total_correct = 0;
+    int total_top1_correct = 0;
+    int total_top5_correct = 0;
     int diverged = 0;
 
     // Step 2: Run forward-only evaluation (no backprop, no weight updates).
@@ -572,8 +595,10 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
 
         Tensor *probs = network_forward(net, net->batch_images);
         real_t batch_loss = 0.0f;
-        int batch_correct = 0;
-        score_batch(probs, net->batch_labels, &batch_loss, &batch_correct);
+        int batch_top1_correct = 0;
+        int batch_top5_correct = 0;
+        score_batch(probs, net->batch_labels, &batch_loss,
+                    &batch_top1_correct, &batch_top5_correct);
 
         if (isnan(batch_loss) || isinf(batch_loss)) {
             diverged = 1;
@@ -581,21 +606,27 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
         }
 
         total_loss += batch_loss;
-        total_correct += batch_correct;
+        total_top1_correct += batch_top1_correct;
+        total_top5_correct += batch_top5_correct;
     }
 
-    // Step 3: Package mean loss and accuracy into EvalMetrics.
+    // Step 3: Package mean loss and Top-1 / Top-5 metrics into EvalMetrics.
     EvalMetrics res;
-    res.correct = total_correct;
     res.total = total_evaluated;
     res.diverged = diverged;
 
     if (diverged == 1 || num_batches == 0) {
         res.loss = 999.0f;
-        res.accuracy = 0.0f;
+        res.top1_correct = 0;
+        res.top5_correct = 0;
+        res.top1_accuracy = 0.0f;
+        res.top5_accuracy = 0.0f;
     } else {
         res.loss = total_loss / (real_t)num_batches;
-        res.accuracy = ((real_t)total_correct / (real_t)total_evaluated) * 100.0f;
+        res.top1_correct = total_top1_correct;
+        res.top5_correct = total_top5_correct;
+        res.top1_accuracy = ((real_t)total_top1_correct / (real_t)total_evaluated) * 100.0f;
+        res.top5_accuracy = ((real_t)total_top5_correct / (real_t)total_evaluated) * 100.0f;
     }
 
     return res;

@@ -54,11 +54,13 @@ typedef struct {
 } Network;
 
 typedef struct {
-    real_t loss;     // mean cross-entropy loss across evaluated samples
-    real_t accuracy; // percentage in [0.0, 100.0]
-    int    correct;  // number of correct predictions
-    int    total;    // total number of samples evaluated
-    int    diverged; // 1 if NaN/Inf/loss explosion occurred, 0 otherwise
+    real_t loss;          // mean cross-entropy loss across evaluated samples
+    real_t top1_accuracy; // Top-1 accuracy percentage in [0.0, 100.0]
+    real_t top5_accuracy; // Top-5 accuracy percentage in [0.0, 100.0]
+    int    top1_correct;  // number of Top-1 correct predictions
+    int    top5_correct;  // number of Top-5 correct predictions
+    int    total;         // total number of samples evaluated
+    int    diverged;      // 1 if NaN/Inf/loss explosion occurred, 0 otherwise
 } EvalMetrics;
 
 // Lifecycle

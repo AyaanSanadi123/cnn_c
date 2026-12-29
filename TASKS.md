@@ -51,11 +51,11 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
   - **Scope:** Modular `unit/` + `data_engine/` + `integration/` test layout with strict minimal linking, unified cross-platform runner (`python tests/run_tests.py`), and finite-difference checks for `Conv2D` (weights, bias, input), `ReLU`, `MaxPool2D` (non-overlapping AND overlapping `3×3 s=2`), `Dense` (weights, bias, input), `Softmax + CE`, and end-to-end `Network`. *(Dropout unit test to be added alongside `ARCH-3`.)*
   - **Done when:** All 9 test targets pass (`python tests/run_tests.py`) under `-Wall -Wextra -Werror` (auto-enabling `-fsanitize=address,undefined` on supported toolchains). *(Also caught & fixed missing `create_tensor` dimension/`NULL` guards in `cnn/tensor/tensor.c`.)*
 
-- [ ] **`ARCH-5` — Top-1 & Top-5 Accuracy in `EvalMetrics`**
-  - **Owner:** Unassigned
-  - **Files:** `cnn/model/network.{h,c}`
+- [x] **`ARCH-5` — Top-1 & Top-5 Accuracy in `EvalMetrics`**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
+  - **Files:** `cnn/model/network.{h,c}`, `main.c`, `examples/test_cifar_10.c`, `tests/integration/test_network.c`
   - **Why:** Tiny-ImageNet (200 classes) and ImageNet-1K (1,000 classes) are standardly benchmarked on both **Top-1** and **Top-5** accuracy.
-  - **Done when:** `EvalMetrics` reports `top1_accuracy` and `top5_accuracy` cleanly for any `num_classes >= 1`.
+  - **Done when:** `EvalMetrics` reports `top1_accuracy` and `top5_accuracy` cleanly for any `num_classes >= 1`. *(Implemented single-pass `O(C)` rank scoring with deterministic lower-index tie-breaking in `score_batch`, `network_evaluate`, and `network_train_epoch`; verified via 26 deterministic boundary, tie-breaker, and `< 5`-class checks in `tests/integration/test_network.c`, ASan+UBSan clean.)*
 
 ---
 

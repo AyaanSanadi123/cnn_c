@@ -60,6 +60,9 @@ void free_network(Network *net) {
             case LAYER_DENSE:
                 free_dense(node->data.dense);
                 break;
+            case LAYER_DROPOUT:
+                free_dropout(node->data.dropout);
+                break;
             case LAYER_SOFTMAX:
                 free_softmax(node->data.softmax);
                 break;
@@ -183,6 +186,53 @@ void net_add_dense(Network *net, int out_features, InitType init) {
     net->cur_c = dense->out->C;
 }
 
+void net_add_dropout(Network *net, real_t drop_prob) {
+    // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
+    if (net == NULL || net->build_failed == 1) {
+        return;
+    }
+    if (net->num_layers >= MAX_LAYERS) {
+        net->build_failed = 1;
+        return;
+    }
+
+    // Step 2: Create the Dropout layer matching the current shape (Dropout preserves shape).
+    Dropout *drop = create_dropout(net->batch_size, net->cur_h, net->cur_w, net->cur_c, drop_prob);
+    if (drop == NULL) {
+        net->build_failed = 1;
+        return;
+    }
+
+    // Step 3: Append the layer node.
+    LayerNode *node = &net->layers[net->num_layers];
+    node->type = LAYER_DROPOUT;
+    node->data.dropout = drop;
+    net->num_layers += 1;
+}
+
+void network_set_training(Network *net, int training) {
+    // Step 1: Guard against a NULL network pointer.
+    if (net == NULL) {
+        return;
+    }
+
+    // Step 2: Normalize the flag to strictly 1 (train) or 0 (eval).
+    int mode;
+    if (training != 0) {
+        mode = 1;
+    } else {
+        mode = 0;
+    }
+
+    // Step 3: Propagate the mode to every Dropout layer in the network.
+    for (int i = 0; i < net->num_layers; i++) {
+        LayerNode *node = &net->layers[i];
+        if (node->type == LAYER_DROPOUT) {
+            node->data.dropout->training = mode;
+        }
+    }
+}
+
 void net_add_softmax(Network *net) {
     // Step 1: Skip immediately if the network is NULL or an earlier layer already failed.
     if (net == NULL || net->build_failed == 1) {
@@ -226,6 +276,9 @@ Tensor *network_forward(Network *net, const Tensor *in) {
                 break;
             case LAYER_DENSE:
                 out = dense_forward(node->data.dense, current);
+                break;
+            case LAYER_DROPOUT:
+                out = dropout_forward(node->data.dropout, current);
                 break;
             case LAYER_SOFTMAX:
                 out = softmax_forward(node->data.softmax, current);
@@ -284,6 +337,7 @@ int network_bind_optimizer(Network *net, Optimizer *opt) {
             }
             case LAYER_RELU:
             case LAYER_MAXPOOL:
+            case LAYER_DROPOUT:
             case LAYER_SOFTMAX:
                 // Non-learnable layers have no parameters to register.
                 break;
@@ -304,6 +358,9 @@ void network_backprop(Network *net, const int *targets) {
         switch (node->type) {
             case LAYER_SOFTMAX:
                 grad = softmax_backprop(node->data.softmax, targets);
+                break;
+            case LAYER_DROPOUT:
+                grad = dropout_backprop(node->data.dropout, grad);
                 break;
             case LAYER_DENSE:
                 grad = dense_backprop(node->data.dense, grad);
@@ -431,8 +488,10 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
         return 0;
     }
 
-    // Step 1: Shuffle ONLY the training slice [start_idx .. start_idx + sample_count - 1]
-    // so any validation split elsewhere in ds->order[] stays completely untouched.
+    // Step 1: Switch all Dropout layers into training mode, then shuffle ONLY the
+    // training slice [start_idx .. start_idx + sample_count - 1] so any validation
+    // split elsewhere in ds->order[] stays completely untouched.
+    network_set_training(net, 1);
     shuffle_range(ds, start_idx, sample_count);
 
     int batch_size = net->batch_size;
@@ -495,7 +554,9 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
         return err;
     }
 
-    // Step 1: Compute how many full batches fit in the requested slice.
+    // Step 1: Switch all Dropout layers into evaluation mode (identity pass-through),
+    // then compute how many full batches fit in the requested slice.
+    network_set_training(net, 0);
     int batch_size = net->batch_size;
     int num_batches = sample_count / batch_size;
     int total_evaluated = num_batches * batch_size;
@@ -582,6 +643,13 @@ void network_summary(const Network *net) {
                 printf("  [%2d] Dense     (%d -> %d)       -> (%d, %d, %d, %d) | params: %zu\n",
                        i, d->in_features, d->out_features,
                        d->out->N, d->out->H, d->out->W, d->out->C, params);
+                break;
+            }
+            case LAYER_DROPOUT: {
+                const Dropout *dr = node->data.dropout;
+                printf("  [%2d] Dropout   (p=%.2f)          -> (%d, %d, %d, %d) | params: 0\n",
+                       i, (double)dr->drop_prob,
+                       dr->out->N, dr->out->H, dr->out->W, dr->out->C);
                 break;
             }
             case LAYER_SOFTMAX: {

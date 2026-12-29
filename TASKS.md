@@ -35,14 +35,14 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
     - Implemented PyTorch-parity **SGD + Momentum (`0.9`)**, **L2 Weight Decay (`5e-4` on weights/kernels only, never biases)**, and **Step LR Decay (`optimizer_step_lr`)** with `network_bind_optimizer` (with `OptimizerType` enum ready for optional `AdamW` later).
   - **Done when:** Verified via `tests/unit/test_optimizer.c` (53 checks: PyTorch trajectory parity, bias WD exclusion, StepLR, `NaN`/`Inf` guards) and `tests/integration/test_network.c` (37 checks).
 
-- [ ] **`ARCH-3` — Inverted `Dropout` Layer (`train` vs. `eval` Mode)**
-  - **Owner:** Unassigned
-  - **Files:** `cnn/layers/dropout/dropout.{h,c}`, `cnn/model/network.{h,c}`
+- [x] **`ARCH-3` — Inverted `Dropout` Layer (`train` vs. `eval` Mode)**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
+  - **Files:** `cnn/layers/dropout/dropout.{h,c}`, `cnn/model/network.{h,c}`, `tests/unit/test_dropout.c`, `tests/integration/test_network.c`, `tests/run_tests.py`
   - **Why:** Essential for AlexNet's large `4096`-unit Dense layers to prevent memorization.
   - **Scope:**
     - `training = 1`: randomly zero activations with probability `p`, scale survivors by `1 / (1 - p)`, cache binary mask for `dropout_backprop`.
     - `training = 0`: pass activations through unchanged (`network_evaluate` / `network_predict` automatically run in eval mode).
-  - **Done when:** Unit test verifies exact train scaling, backprop mask routing, and identity pass-through in eval mode.
+  - **Done when:** Unit test verifies exact train scaling, backprop mask routing, and identity pass-through in eval mode. *(Verified via `tests/unit/test_dropout.c` — 141/141 checks including finite-difference gradcheck, ASan+UBSan clean — and `network_set_training` / automatic `train` vs `eval` integration checks in `tests/integration/test_network.c`.)*
 
 - [x] **`ARCH-4` — Modular Test Suite & Numerical Gradient Checks (CPU Mathematical Oracle)**
   - **Owner:** Ayaan (`@AyaanSanadi123`)

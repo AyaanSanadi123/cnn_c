@@ -114,14 +114,14 @@ python3 cnn/data_engine/pack_cnnd.py idx --images datasets/t10k-images-idx3-ubyt
 ### 2. Compile & Run
 
 ```powershell
-gcc -O3 -march=native -I. -Wall -Wextra main.c cnn/model/network.c cnn/optimizer/optimizer.c cnn/tensor/tensor.c cnn/layers/relu/relu.c cnn/layers/maxpool/pool.c cnn/layers/dense/dense.c cnn/layers/softmax/softmax.c cnn/layers/conv/conv.c cnn/data_engine/dataset.c -lm -o cnn.exe
+gcc -O3 -march=native -I. -Wall -Wextra main.c cnn/model/network.c cnn/optimizer/optimizer.c cnn/tensor/tensor.c cnn/layers/relu/relu.c cnn/layers/maxpool/pool.c cnn/layers/dense/dense.c cnn/layers/dropout/dropout.c cnn/layers/softmax/softmax.c cnn/layers/conv/conv.c cnn/data_engine/dataset.c -lm -o cnn.exe
 .\cnn.exe
 ```
 
 ### 3. Running Tests
 
 The `tests/` directory mirrors `cnn/` and is split into three levels:
-- **`tests/unit/`** — Isolated single-module tests (`tensor`, `conv`, `relu`, `maxpool`, `dense`, `softmax`, `optimizer`) compiled with strict minimal linking (each links only its own `.c` file + `tensor.c`) and finite-difference gradient checks.
+- **`tests/unit/`** — Isolated single-module tests (`tensor`, `conv`, `relu`, `maxpool`, `dense`, `dropout`, `softmax`, `optimizer`) compiled with strict minimal linking (each links only its own `.c` file + `tensor.c`) and finite-difference gradient checks.
 - **`tests/data_engine/`** — Packer CLI tests, 149 C gatekeeper/stress checks, and compile-time opaque encapsulation tests (`Dataset` / `Sample`).
 - **`tests/integration/`** — End-to-end `Network` + `Optimizer` + `Dataset` training, StepLR decay, divergence abort, and full-network gradient checks.
 
@@ -163,6 +163,7 @@ cnn_c/
 │   │   ├── relu/                # ReLU activation layer
 │   │   ├── maxpool/             # MaxPool2D layer with argmax routing cache (supports overlapping +=)
 │   │   ├── dense/               # Fully-connected layer (He / Xavier init)
+│   │   ├── dropout/             # Inverted Dropout layer (train mask + scaling, eval identity)
 │   │   └── softmax/             # Numerically stable Softmax + fused Cross-Entropy loss
 │   └── model/                   # Sequential Network container, auto-shape tracking & entry gate
 ├── examples/
@@ -171,7 +172,7 @@ cnn_c/
 ├── tests/
 │   ├── run_tests.py             # Unified cross-platform test runner (all / suite / single target)
 │   ├── test_common.h            # Shared lightweight assertion & summary macros
-│   ├── unit/                    # Isolated module tests (tensor, conv, relu, maxpool, dense, softmax, optimizer)
+│   ├── unit/                    # Isolated module tests (tensor, conv, relu, maxpool, dense, dropout, softmax, optimizer)
 │   ├── data_engine/             # .cnnd packer, 149 C gatekeeper/stress tests & encapsulation checks
 │   └── integration/             # End-to-end Network + Optimizer + Dataset integration tests
 ├── TASKS.md                     # Categorized engineering task board (v2: AlexNet & Custom CUDA)

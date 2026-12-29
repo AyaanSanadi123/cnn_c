@@ -8,6 +8,7 @@
 #include "cnn/layers/relu/relu.h"
 #include "cnn/layers/maxpool/pool.h"
 #include "cnn/layers/dense/dense.h"
+#include "cnn/layers/dropout/dropout.h"
 #include "cnn/layers/softmax/softmax.h"
 
 #define MAX_LAYERS 64
@@ -17,6 +18,7 @@ typedef enum {
     LAYER_RELU,
     LAYER_MAXPOOL,
     LAYER_DENSE,
+    LAYER_DROPOUT,
     LAYER_SOFTMAX
 } LayerType;
 
@@ -28,6 +30,7 @@ typedef struct {
         ReLU      *relu;
         MaxPool2D *pool;
         Dense     *dense;
+        Dropout   *dropout;
         Softmax   *softmax;
     } data;
 } LayerNode;
@@ -67,7 +70,12 @@ void net_add_conv(Network *net, int num_filters, int kernel_size, int stride, in
 void net_add_relu(Network *net);
 void net_add_maxpool(Network *net, int pool_size, int stride, int pad);
 void net_add_dense(Network *net, int out_features, InitType init);
+void net_add_dropout(Network *net, real_t drop_prob);
 void net_add_softmax(Network *net);
+
+// Mode switch: toggles training (1) vs evaluation (0) on every Dropout layer.
+// network_train_epoch and network_evaluate call this automatically.
+void network_set_training(Network *net, int training);
 
 // Optimizer binding: registers every Conv2D/Dense weight (decay=1) and bias (decay=0)
 int network_bind_optimizer(Network *net, Optimizer *opt);

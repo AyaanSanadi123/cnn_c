@@ -37,6 +37,111 @@ static void test_network_shape_tracking_and_sticky_errors(void) {
     net_add_relu(bad);             // must be ignored cleanly
     TEST_CHECK(bad->build_failed == 1, "sticky build_failed latched on invalid Conv2D");
     free_network(bad);
+
+    // Step 3: Verify net_add_dropout preserves shape and latches build_failed on invalid drop_prob.
+    Network *drop_net = create_network(2, 4, 4, 3);
+    net_add_dense(drop_net, 8, INIT_HE);
+    net_add_relu(drop_net);
+    net_add_dropout(drop_net, 0.5f);
+    net_add_dense(drop_net, 3, INIT_XAVIER);
+    net_add_softmax(drop_net);
+    TEST_CHECK(drop_net->build_failed == 0 && drop_net->num_layers == 5,
+               "valid network with Dropout builds cleanly");
+    TEST_CHECK(drop_net->cur_h == 1 && drop_net->cur_w == 1 && drop_net->cur_c == 3,
+               "Dropout preserves tracked tensor shape");
+    free_network(drop_net);
+
+    Network *bad_drop = create_network(2, 4, 4, 1);
+    net_add_dropout(bad_drop, 1.0f); // invalid: drop_prob >= 1.0
+    TEST_CHECK(bad_drop->build_failed == 1, "sticky build_failed latched on invalid Dropout");
+    free_network(bad_drop);
+}
+
+static void test_network_dropout_train_vs_eval(const char *cnnd_path) {
+    srand(42);
+
+    // Step 1: Build a network containing two Dropout layers and bind an optimizer.
+    Network *net = create_network(4, 7, 7, 2);
+    net_add_conv(net, 4, 3, 1, 0);
+    net_add_relu(net);
+    net_add_maxpool(net, 3, 2, 0);
+    net_add_dense(net, 16, INIT_HE);
+    net_add_relu(net);
+    net_add_dropout(net, 0.5f);
+    net_add_dense(net, 16, INIT_HE);
+    net_add_relu(net);
+    net_add_dropout(net, 0.5f);
+    net_add_dense(net, 3, INIT_XAVIER);
+    net_add_softmax(net);
+    TEST_CHECK(net != NULL && net->build_failed == 0, "build network with 2 Dropout layers");
+
+    Dropout *drop1 = net->layers[5].data.dropout;
+    Dropout *drop2 = net->layers[8].data.dropout;
+    TEST_CHECK(drop1->training == 1 && drop2->training == 1, "Dropout layers start in training mode");
+
+    Optimizer *opt = create_sgd_optimizer(0.05f, 0.9f, 5e-4f, 0, 1.0f);
+    TEST_CHECK(network_bind_optimizer(net, opt) == 1, "optimizer binds cleanly with Dropout in network");
+    TEST_CHECK(opt->num_params == 8, "Dropout registers 0 params (4 learnable layers x 2 == 8)");
+
+    // Step 2: Verify network_set_training(net, 0) produces deterministic identical outputs.
+    Tensor *in = create_tensor(4, 7, 7, 2);
+    for (int n = 0; n < 4; n++) {
+        for (int h = 0; h < 7; h++) {
+            for (int w = 0; w < 7; w++) {
+                for (int c = 0; c < 2; c++) {
+                    size_t idx = tensor_idx(in, n, h, w, c);
+                    in->data[idx] = ((real_t)rand() / (real_t)RAND_MAX) - 0.5f;
+                }
+            }
+        }
+    }
+
+    network_set_training(net, 0);
+    TEST_CHECK(drop1->training == 0 && drop2->training == 0, "network_set_training(0) switches all Dropout to eval");
+
+    Tensor *eval_out1 = network_forward(net, in);
+    size_t out_len = (size_t)eval_out1->N * (size_t)eval_out1->C;
+    real_t *snap = malloc(out_len * sizeof(real_t));
+    memcpy(snap, eval_out1->data, out_len * sizeof(real_t));
+
+    Tensor *eval_out2 = network_forward(net, in);
+    TEST_CHECK(memcmp(snap, eval_out2->data, out_len * sizeof(real_t)) == 0,
+               "repeated eval forward passes with Dropout are bit-identical");
+
+    // Step 3: Verify network_set_training(net, 1) re-enables stochastic dropout in forward.
+    network_set_training(net, 1);
+    TEST_CHECK(drop1->training == 1 && drop2->training == 1, "network_set_training(1) switches all Dropout to train");
+    int saw_diff = 0;
+    for (int trial = 0; trial < 5; trial++) {
+        Tensor *train_out = network_forward(net, in);
+        if (memcmp(snap, train_out->data, out_len * sizeof(real_t)) != 0) {
+            saw_diff = 1;
+            break;
+        }
+    }
+    TEST_CHECK(saw_diff == 1, "training forward with Dropout differs from deterministic eval output");
+
+    // Step 4: Verify network_evaluate automatically sets training = 0 and
+    // network_train_epoch automatically sets training = 1.
+    Dataset *ds = load_cnnd_dataset(cnnd_path);
+    TEST_CHECK(ds != NULL, "load synthetic dataset for Dropout mode-switching test");
+    if (ds != NULL) {
+        EvalMetrics ev = network_evaluate(net, ds, 0, dataset_count(ds));
+        TEST_CHECK(ev.diverged == 0, "network_evaluate with Dropout completes cleanly");
+        TEST_CHECK(drop1->training == 0 && drop2->training == 0,
+                   "network_evaluate automatically switches Dropout to eval mode");
+
+        int ok = network_train_epoch(net, opt, ds, 0, dataset_count(ds), 0);
+        TEST_CHECK(ok == 1, "network_train_epoch with Dropout completes cleanly");
+        TEST_CHECK(drop1->training == 1 && drop2->training == 1,
+                   "network_train_epoch automatically switches Dropout to training mode");
+        free_dataset(ds);
+    }
+
+    free(snap);
+    free_tensor(in);
+    free_optimizer(opt);
+    free_network(net);
 }
 
 static void test_network_bind_and_full_gradcheck(void) {
@@ -210,6 +315,7 @@ int main(int argc, char **argv) {
     test_network_shape_tracking_and_sticky_errors();
     test_network_bind_and_full_gradcheck();
     if (argc >= 2) {
+        test_network_dropout_train_vs_eval(argv[1]);
         test_end_to_end_training_and_divergence(argv[1]);
     } else {
         fprintf(stderr, "Usage: %s <synthetic_cnnd_path>\n", argv[0]);

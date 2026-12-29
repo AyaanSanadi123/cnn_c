@@ -31,6 +31,7 @@ ALL_ENGINE_SRCS = [
     "cnn/layers/relu/relu.c",
     "cnn/layers/maxpool/pool.c",
     "cnn/layers/dense/dense.c",
+    "cnn/layers/dropout/dropout.c",
     "cnn/layers/softmax/softmax.c",
     "cnn/model/network.c",
 ]
@@ -71,6 +72,13 @@ TESTS = [
         "kind": "c",
         "src": "tests/unit/test_dense.c",
         "deps": ["cnn/layers/dense/dense.c", "cnn/tensor/tensor.c"],
+    },
+    {
+        "name": "dropout",
+        "suite": "unit",
+        "kind": "c",
+        "src": "tests/unit/test_dropout.c",
+        "deps": ["cnn/layers/dropout/dropout.c", "cnn/tensor/tensor.c"],
     },
     {
         "name": "softmax",

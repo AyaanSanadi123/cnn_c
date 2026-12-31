@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include "cnn/tensor/tensor.h"
+#include "cnn/data_engine/augment.h"
 
 // Opaque handles: the real structs live privately inside cnn/data_engine/dataset.c.
 // External callers cannot fabricate or mutate a Dataset or Sample directly;
@@ -33,6 +34,22 @@ void shuffle_dataset(Dataset *ds);
 void shuffle_range(Dataset *ds, int start_idx, int count);
 void get_batch(const Dataset *ds, int start_idx, int batch_size,
                Tensor *batch_images, int *batch_labels);
+
+// Opt-in augmentation policy (default OFF).
+// dataset_height() and dataset_width() reflect the effective output crop size.
+int dataset_set_augment(Dataset *ds, AugmentConfig cfg);
+int dataset_copy_augment(Dataset *dst, const Dataset *src);
+int dataset_augment_enabled(const Dataset *ds);
+int dataset_eval_crop_count(const Dataset *ds);
+
+// Augmentation-aware batch fetchers used by Network:
+//   - get_batch_train:     stochastic random flip/crop when enabled, raw copy when OFF.
+//   - get_batch_eval_crop: deterministic view crop_id in [0 .. dataset_eval_crop_count - 1].
+void get_batch_train(const Dataset *ds, int start_idx, int batch_size,
+                     Tensor *batch_images, int *batch_labels);
+void get_batch_eval_crop(const Dataset *ds, int start_idx, int batch_size,
+                         int crop_id,
+                         Tensor *batch_images, int *batch_labels);
 
 // ---------------------------------------------------------------------------
 // 2. Single-Image Prediction Entry Point (unlabeled single sample, N = 1)

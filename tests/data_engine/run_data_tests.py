@@ -307,7 +307,7 @@ def main():
             compile_cmd.append("-fsanitize=address,undefined")
         compile_cmd.extend([
             "-I.", "-Wall", "-Wextra", "-Werror",
-            TEST_C, "cnn/data_engine/dataset.c", "cnn/tensor/tensor.c",
+            TEST_C, "cnn/data_engine/dataset.c", "cnn/data_engine/augment.c", "cnn/tensor/tensor.c",
             "-lm", "-o", test_bin,
         ])
         san_label = "with ASan + UBSan" if use_san else "without sanitizers (unsupported on this toolchain)"

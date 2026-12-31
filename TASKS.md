@@ -123,10 +123,11 @@ This board tracks every engineering task required to evolve `cnn_c` from the **`
 
 ## 4. Data Engine & ImageNet-Scale Streaming (`cnn/data_engine/`)
 
-- [ ] **`DATA-1` — On-the-Fly Training Data Augmentation**
-  - **Owner:** Unassigned
-  - **Files:** `cnn/data_engine/dataset.{h,c}`
-  - **Scope:** Random horizontal flip and random crop/shift applied inside `get_batch` **only during training** (never evaluation/prediction). Critical for CIFAR-10 (`75–82%+`) and Tiny-ImageNet.
+- [x] **`DATA-1` — On-the-Fly Training Data Augmentation & Multi-Crop TTA**
+  - **Owner:** Ayaan (`@AyaanSanadi123`)
+  - **Files:** `cnn/data_engine/augment.{h,c}`, `cnn/data_engine/dataset.{h,c}`, `cnn/model/network.{h,c}`, `tests/unit/test_augment.c`, `tests/integration/test_network.c`, `tests/run_tests.py`, `tests/data_engine/run_data_tests.py`
+  - **Scope:** Dedicated `augment.{h,c}` module with opt-in `AugmentConfig` (default OFF) supporting random horizontal flip, Mode 1 pad-and-crop (`crop_pad`), Mode 2 crop-from-larger (`crop_h`, `crop_w` for `256×256 → 224×224` AlexNet), zero-storage on-the-fly `(flip, dy, dx)` extraction, fixed train/test toggle lock (`aug_policy` + `dataset_copy_augment`), and deterministic `2 / 5 / 10`-crop Softmax-averaged TTA in `network_evaluate`. *(Optional PCA RGB color jitter deferred until full-scale tuning.)*
+  - **Done when:** Verified via `tests/unit/test_augment.c` (88/88 checks), `tests/data_engine/` (149/149 checks + encapsulation), and 20 new toggle-lock / 10-crop TTA / crop-from-larger checks in `tests/integration/test_network.c` (ASan+UBSan clean).
 
 - [ ] **`DATA-2` — Packer CLI Ergonomics & Tiny-ImageNet Support (`pack_cnnd.py`)**
   - **Owner:** Unassigned

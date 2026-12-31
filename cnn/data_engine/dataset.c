@@ -24,6 +24,7 @@ struct Dataset {
     int     num_classes; // number of distinct classes declared in the .cnnd header
     char   *names_buf;   // single flat buffer holding NUL-terminated class names (or NULL)
     char  **class_names; // array of num_classes pointers into names_buf (or NULL)
+    AugmentConfig aug;   // opt-in augmentation policy (default: OFF)
 };
 
 struct Sample {
@@ -441,6 +442,9 @@ Dataset *load_cnnd_dataset(const char *cnnd_path) {
         ds->order[n] = n;
     }
 
+    // Step 5: Default augmentation policy to OFF (opt-in via dataset_set_augment).
+    ds->aug = augment_config_none();
+
     return ds;
 }
 
@@ -472,14 +476,14 @@ int dataset_height(const Dataset *ds) {
     if (ds == NULL || ds->images == NULL) {
         return 0;
     }
-    return ds->images->H;
+    return augment_output_height(ds->aug, ds->images->H);
 }
 
 int dataset_width(const Dataset *ds) {
     if (ds == NULL || ds->images == NULL) {
         return 0;
     }
-    return ds->images->W;
+    return augment_output_width(ds->aug, ds->images->W);
 }
 
 int dataset_channels(const Dataset *ds) {
@@ -568,6 +572,80 @@ void get_batch(const Dataset *ds, int start_idx, int batch_size,
                 }
             }
         }
+    }
+}
+
+int dataset_set_augment(Dataset *ds, AugmentConfig cfg) {
+    // Step 1: Validate handle and check cfg against the raw stored image dimensions.
+    if (ds == NULL || ds->images == NULL) {
+        return 0;
+    }
+    if (augment_config_validate(cfg, ds->images->H, ds->images->W, ds->images->C) == 0) {
+        fprintf(stderr, "Augment error: invalid AugmentConfig for dataset shape (%d, %d, %d).\n",
+                ds->images->H, ds->images->W, ds->images->C);
+        return 0;
+    }
+
+    // Step 2: Store the validated policy on the opaque Dataset.
+    ds->aug = cfg;
+    return 1;
+}
+
+int dataset_copy_augment(Dataset *dst, const Dataset *src) {
+    if (dst == NULL || src == NULL) {
+        return 0;
+    }
+    return dataset_set_augment(dst, src->aug);
+}
+
+int dataset_augment_enabled(const Dataset *ds) {
+    if (ds == NULL) {
+        return 0;
+    }
+    return ds->aug.enabled;
+}
+
+int dataset_eval_crop_count(const Dataset *ds) {
+    if (ds == NULL || ds->images == NULL) {
+        return 1;
+    }
+    return augment_eval_crop_count(ds->aug, ds->images->H, ds->images->W);
+}
+
+void get_batch_train(const Dataset *ds, int start_idx, int batch_size,
+                     Tensor *batch_images, int *batch_labels) {
+    // Step 1: Validate pointers and slice bounds.
+    if (ds == NULL || batch_images == NULL || batch_labels == NULL) {
+        return;
+    }
+    if (start_idx < 0 || batch_size <= 0 || start_idx + batch_size > ds->count) {
+        return;
+    }
+
+    // Step 2: Fill each slot b with label + on-the-fly training view from augment.c.
+    for (int b = 0; b < batch_size; b++) {
+        int sample_idx = ds->order[start_idx + b];
+        batch_labels[b] = ds->labels[sample_idx];
+        augment_sample_train(ds->images, sample_idx, batch_images, b, ds->aug);
+    }
+}
+
+void get_batch_eval_crop(const Dataset *ds, int start_idx, int batch_size,
+                         int crop_id,
+                         Tensor *batch_images, int *batch_labels) {
+    // Step 1: Validate pointers and slice bounds.
+    if (ds == NULL || batch_images == NULL || batch_labels == NULL) {
+        return;
+    }
+    if (start_idx < 0 || batch_size <= 0 || start_idx + batch_size > ds->count) {
+        return;
+    }
+
+    // Step 2: Fill each slot b with label + deterministic TTA view crop_id from augment.c.
+    for (int b = 0; b < batch_size; b++) {
+        int sample_idx = ds->order[start_idx + b];
+        batch_labels[b] = ds->labels[sample_idx];
+        augment_sample_eval_crop(ds->images, sample_idx, batch_images, b, crop_id, ds->aug);
     }
 }
 
@@ -808,3 +886,6 @@ const Tensor *sample_tensor(const Sample *s) {
     }
     return s->image;
 }
+
+
+

@@ -24,6 +24,7 @@ Network *create_network(int batch_size, int in_h, int in_w, int in_c) {
     net->cur_h = in_h;
     net->cur_w = in_w;
     net->cur_c = in_c;
+    net->aug_policy = -1;
 
     // Step 4: Pre-allocate reusable batch buffers once so training and testing
     // perform zero heap allocations inside their loops.
@@ -72,6 +73,7 @@ void free_network(Network *net) {
     // Step 3: Free the reusable batch buffers and the Network struct itself.
     free_tensor(net->batch_images);
     free(net->batch_labels);
+    free_tensor(net->eval_probs_accum);
     free(net);
 }
 
@@ -243,12 +245,22 @@ void net_add_softmax(Network *net) {
         return;
     }
 
-    // Step 2: Create Softmax matching the current class/channel count (cur_c).
+    // Step 2: Create Softmax matching the current class/channel count (cur_c),
+    // plus the pre-allocated probability accumulator for multi-crop TTA evaluation.
     Softmax *sm = create_softmax(net->batch_size, net->cur_c);
     if (sm == NULL) {
         net->build_failed = 1;
         return;
     }
+
+    Tensor *accum = create_tensor(net->batch_size, 1, 1, net->cur_c);
+    if (accum == NULL) {
+        free_softmax(sm);
+        net->build_failed = 1;
+        return;
+    }
+    free_tensor(net->eval_probs_accum);
+    net->eval_probs_accum = accum;
 
     // Step 3: Append the layer node (Softmax preserves shape (N, 1, 1, num_classes)).
     LayerNode *node = &net->layers[net->num_layers];
@@ -487,6 +499,28 @@ static int network_validate_dataset(const Network *net, const Dataset *ds,
         return 0;
     }
 
+    // Step 6: Enforce the fixed train/test augmentation toggle lock once set.
+    int ds_aug = dataset_augment_enabled(ds);
+    if (net->aug_policy != -1 && net->aug_policy != ds_aug) {
+        const char *net_state;
+        const char *ds_state;
+        if (net->aug_policy == 1) {
+            net_state = "ON";
+        } else {
+            net_state = "OFF";
+        }
+        if (ds_aug == 1) {
+            ds_state = "ON";
+        } else {
+            ds_state = "OFF";
+        }
+        fprintf(stderr,
+                "Network error: Augmentation policy mismatch (Network locked to %s, Dataset has %s). "
+                "Use dataset_copy_augment(test_ds, train_ds) to keep train and test aligned.\n",
+                net_state, ds_state);
+        return 0;
+    }
+
     return 1;
 }
 
@@ -501,9 +535,11 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
         return 0;
     }
 
-    // Step 1: Switch all Dropout layers into training mode, then shuffle ONLY the
-    // training slice [start_idx .. start_idx + sample_count - 1] so any validation
-    // split elsewhere in ds->order[] stays completely untouched.
+    // Step 1: Lock the network's augmentation policy on first use, switch Dropout
+    // into training mode, and shuffle ONLY the training slice [start_idx .. start_idx + sample_count - 1].
+    if (net->aug_policy == -1) {
+        net->aug_policy = dataset_augment_enabled(ds);
+    }
     network_set_training(net, 1);
     shuffle_range(ds, start_idx, sample_count);
 
@@ -517,7 +553,7 @@ int network_train_epoch(Network *net, Optimizer *opt, Dataset *ds,
     // Step 2: Iterate batch by batch through the training slice.
     for (int step = 0; step < num_batches; step++) {
         int batch_start = start_idx + step * batch_size;
-        get_batch(ds, batch_start, batch_size, net->batch_images, net->batch_labels);
+        get_batch_train(ds, batch_start, batch_size, net->batch_images, net->batch_labels);
 
         // Phase 1: Forward pass + batch scoring
         Tensor *probs = network_forward(net, net->batch_images);
@@ -576,12 +612,16 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
         return err;
     }
 
-    // Step 1: Switch all Dropout layers into evaluation mode (identity pass-through),
-    // then compute how many full batches fit in the requested slice.
+    // Step 1: Lock the network's augmentation policy on first use, switch all Dropout
+    // layers into evaluation mode (identity pass-through), and query deterministic TTA crop count.
+    if (net->aug_policy == -1) {
+        net->aug_policy = dataset_augment_enabled(ds);
+    }
     network_set_training(net, 0);
     int batch_size = net->batch_size;
     int num_batches = sample_count / batch_size;
     int total_evaluated = num_batches * batch_size;
+    int num_crops = dataset_eval_crop_count(ds);
 
     real_t total_loss = 0.0f;
     int total_top1_correct = 0;
@@ -589,15 +629,52 @@ EvalMetrics network_evaluate(Network *net, const Dataset *ds,
     int diverged = 0;
 
     // Step 2: Run forward-only evaluation (no backprop, no weight updates).
+    // When augmentation is ON (num_crops > 1), average Softmax probabilities across
+    // all K deterministic views (2, 5, or 10) before computing Loss, Top-1, and Top-5.
     for (int step = 0; step < num_batches; step++) {
         int batch_start = start_idx + step * batch_size;
-        get_batch(ds, batch_start, batch_size, net->batch_images, net->batch_labels);
+        const Tensor *scored_probs = NULL;
 
-        Tensor *probs = network_forward(net, net->batch_images);
+        if (num_crops == 1) {
+            get_batch_eval_crop(ds, batch_start, batch_size, 0,
+                                net->batch_images, net->batch_labels);
+            scored_probs = network_forward(net, net->batch_images);
+        } else {
+            int num_classes = net->eval_probs_accum->C;
+            for (int n = 0; n < batch_size; n++) {
+                for (int c = 0; c < num_classes; c++) {
+                    size_t idx = tensor_idx(net->eval_probs_accum, n, 0, 0, c);
+                    net->eval_probs_accum->data[idx] = 0.0f;
+                }
+            }
+
+            for (int crop_id = 0; crop_id < num_crops; crop_id++) {
+                get_batch_eval_crop(ds, batch_start, batch_size, crop_id,
+                                    net->batch_images, net->batch_labels);
+                Tensor *crop_probs = network_forward(net, net->batch_images);
+
+                for (int n = 0; n < batch_size; n++) {
+                    for (int c = 0; c < num_classes; c++) {
+                        size_t idx = tensor_idx(crop_probs, n, 0, 0, c);
+                        net->eval_probs_accum->data[idx] += crop_probs->data[idx];
+                    }
+                }
+            }
+
+            for (int n = 0; n < batch_size; n++) {
+                for (int c = 0; c < num_classes; c++) {
+                    size_t idx = tensor_idx(net->eval_probs_accum, n, 0, 0, c);
+                    net->eval_probs_accum->data[idx] = net->eval_probs_accum->data[idx] / (real_t)num_crops;
+                }
+            }
+
+            scored_probs = net->eval_probs_accum;
+        }
+
         real_t batch_loss = 0.0f;
         int batch_top1_correct = 0;
         int batch_top5_correct = 0;
-        score_batch(probs, net->batch_labels, &batch_loss,
+        score_batch(scored_probs, net->batch_labels, &batch_loss,
                     &batch_top1_correct, &batch_top5_correct);
 
         if (isnan(batch_loss) || isinf(batch_loss)) {

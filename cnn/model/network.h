@@ -48,6 +48,11 @@ typedef struct {
     // Pre-allocated reusable batch buffers (zero malloc/free inside train/test loops).
     Tensor *batch_images;
     int    *batch_labels;
+    Tensor *eval_probs_accum; // shape: (batch_size, 1, 1, num_classes) for multi-crop TTA
+
+    // Fixed train/test augmentation policy lock: -1 = unset, 0 = locked OFF, 1 = locked ON.
+    // Prevents accidentally training with augmentation ON and evaluating with it OFF (or vice versa).
+    int aug_policy;
 
     // Sticky error flag: set to 1 if any net_add_* call fails (checked once after building).
     int build_failed;

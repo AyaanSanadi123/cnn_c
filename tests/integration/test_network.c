@@ -439,12 +439,139 @@ static void test_network_top1_and_top5_metrics(const char *cnnd_path) {
     remove(ten_class_path);
 }
 
+static void test_network_augment_toggle_and_10crop_tta(const char *cnnd_path) {
+    srand(42);
+
+    // Step 1: Load two handles (train_ds, test_ds) of the 7x7x2 (3-class) synthetic .cnnd.
+    Dataset *train_ds = load_cnnd_dataset(cnnd_path);
+    Dataset *test_ds  = load_cnnd_dataset(cnnd_path);
+    TEST_CHECK(train_ds != NULL && test_ds != NULL, "load train_ds and test_ds for aug tests");
+    if (train_ds == NULL || test_ds == NULL) {
+        free_dataset(train_ds);
+        free_dataset(test_ds);
+        return;
+    }
+
+    // Step 2: Enable pad-and-crop (pad=1) + horizontal flip on train_ds ONLY (10 eval crops).
+    AugmentConfig cfg = augment_config_none();
+    cfg.enabled      = 1;
+    cfg.random_hflip = 1;
+    cfg.crop_pad     = 1;
+    TEST_CHECK(dataset_set_augment(train_ds, cfg) == 1, "enable pad+hflip augmentation on train_ds");
+    TEST_CHECK(dataset_augment_enabled(train_ds) == 1, "train_ds reports augmentation ON");
+    TEST_CHECK(dataset_eval_crop_count(train_ds) == 10, "train_ds reports 10 deterministic TTA crops");
+    TEST_CHECK(dataset_augment_enabled(test_ds) == 0, "test_ds starts with augmentation OFF");
+
+    Network *net = create_network(4, dataset_height(train_ds),
+                                  dataset_width(train_ds),
+                                  dataset_channels(train_ds));
+    net_add_conv(net, 4, 3, 1, 0);
+    net_add_relu(net);
+    net_add_dense(net, 3, INIT_XAVIER);
+    net_add_softmax(net);
+    Optimizer *opt = create_sgd_optimizer(0.05f, 0.9f, 0.0f, 0, 1.0f);
+    TEST_CHECK(net != NULL && net->build_failed == 0 && network_bind_optimizer(net, opt) == 1,
+               "build & bind network for augmentation test");
+
+    // Step 3: Train 1 epoch with aug ON -> Network locks aug_policy = 1.
+    // Attempting to evaluate test_ds (aug OFF) MUST be rejected!
+    int train_ok = network_train_epoch(net, opt, train_ds, 0, dataset_count(train_ds), 0);
+    TEST_CHECK(train_ok == 1, "network_train_epoch succeeds with augmentation ON");
+    TEST_CHECK(net->aug_policy == 1, "Network locked aug_policy to ON after training");
+
+    EvalMetrics mismatched = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
+    TEST_CHECK(mismatched.diverged == 1 && mismatched.total == 0,
+               "network_evaluate rejects test_ds with mismatched aug OFF");
+
+    // Step 4: Copy augmentation policy from train_ds -> test_ds; now 10-crop evaluation succeeds
+    // and is 100% deterministic across repeated calls.
+    TEST_CHECK(dataset_copy_augment(test_ds, train_ds) == 1, "dataset_copy_augment aligns test_ds");
+    EvalMetrics ev1 = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
+    EvalMetrics ev2 = network_evaluate(net, test_ds, 0, dataset_count(test_ds));
+    TEST_CHECK(ev1.diverged == 0 && ev1.total == dataset_count(test_ds),
+               "10-crop evaluation succeeds cleanly after dataset_copy_augment");
+    TEST_NEAR(ev1.loss, ev2.loss, 1e-6f, "10-crop evaluation loss is deterministic");
+    TEST_NEAR(ev1.top1_accuracy, ev2.top1_accuracy, 1e-6f, "10-crop evaluation Top-1 is deterministic");
+
+    // Step 5: Verify 10-crop Softmax averaging matches a manual 10-crop probability average
+    // on the first batch (samples 0..3).
+    Tensor *manual_accum = create_tensor(4, 1, 1, 3);
+    for (int n = 0; n < 4; n++) {
+        for (int c = 0; c < 3; c++) {
+            manual_accum->data[tensor_idx(manual_accum, n, 0, 0, c)] = 0.0f;
+        }
+    }
+    int labels[4];
+    for (int crop_id = 0; crop_id < 10; crop_id++) {
+        get_batch_eval_crop(test_ds, 0, 4, crop_id, net->batch_images, labels);
+        Tensor *p = network_forward(net, net->batch_images);
+        for (int n = 0; n < 4; n++) {
+            for (int c = 0; c < 3; c++) {
+                size_t idx = tensor_idx(p, n, 0, 0, c);
+                manual_accum->data[idx] += p->data[idx];
+            }
+        }
+    }
+    real_t manual_loss = 0.0f;
+    for (int n = 0; n < 4; n++) {
+        for (int c = 0; c < 3; c++) {
+            size_t idx = tensor_idx(manual_accum, n, 0, 0, c);
+            manual_accum->data[idx] = manual_accum->data[idx] / 10.0f;
+        }
+        size_t t_idx = tensor_idx(manual_accum, n, 0, 0, labels[n]);
+        manual_loss += -logf(manual_accum->data[t_idx] + 1e-7f);
+    }
+    manual_loss = manual_loss / 4.0f;
+
+    EvalMetrics batch0_ev = network_evaluate(net, test_ds, 0, 4);
+    TEST_NEAR(batch0_ev.loss, manual_loss, 1e-5f,
+              "network_evaluate 10-crop loss matches manual 10-crop Softmax average");
+    free_tensor(manual_accum);
+
+    free_optimizer(opt);
+    free_network(net);
+
+    // Step 6: Verify crop-from-larger mode (7x7 source -> 5x5 crop + hflip) auto-sizes Network.
+    AugmentConfig crop_cfg = augment_config_none();
+    crop_cfg.enabled      = 1;
+    crop_cfg.random_hflip = 1;
+    crop_cfg.crop_h       = 5;
+    crop_cfg.crop_w       = 5;
+    TEST_CHECK(dataset_set_augment(train_ds, crop_cfg) == 1, "set 7x7 -> 5x5 crop-from-larger");
+    TEST_CHECK(dataset_copy_augment(test_ds, train_ds) == 1, "mirror 7x7 -> 5x5 crop to test_ds");
+    TEST_CHECK(dataset_height(train_ds) == 5 && dataset_width(train_ds) == 5,
+               "dataset_height/width report cropped 5x5 shape");
+
+    Network *crop_net = create_network(4, dataset_height(train_ds),
+                                       dataset_width(train_ds),
+                                       dataset_channels(train_ds));
+    net_add_conv(crop_net, 3, 3, 1, 0); // 5x5 -> 3x3
+    net_add_relu(crop_net);
+    net_add_dense(crop_net, 3, INIT_XAVIER);
+    net_add_softmax(crop_net);
+    Optimizer *crop_opt = create_sgd_optimizer(0.05f, 0.9f, 0.0f, 0, 1.0f);
+    TEST_CHECK(crop_net != NULL && crop_net->build_failed == 0 &&
+               network_bind_optimizer(crop_net, crop_opt) == 1,
+               "build & bind 5x5 Network from cropped 7x7 Dataset");
+    TEST_CHECK(network_train_epoch(crop_net, crop_opt, train_ds, 0, dataset_count(train_ds), 0) == 1,
+               "crop-from-larger training epoch completes cleanly");
+    EvalMetrics crop_ev = network_evaluate(crop_net, test_ds, 0, dataset_count(test_ds));
+    TEST_CHECK(crop_ev.diverged == 0 && crop_ev.total == dataset_count(test_ds),
+               "crop-from-larger 10-crop evaluation completes cleanly");
+
+    free_optimizer(crop_opt);
+    free_network(crop_net);
+    free_dataset(train_ds);
+    free_dataset(test_ds);
+}
+
 int main(int argc, char **argv) {
     test_network_shape_tracking_and_sticky_errors();
     test_network_bind_and_full_gradcheck();
     if (argc >= 2) {
         test_network_dropout_train_vs_eval(argv[1]);
         test_network_top1_and_top5_metrics(argv[1]);
+        test_network_augment_toggle_and_10crop_tta(argv[1]);
         test_end_to_end_training_and_divergence(argv[1]);
     } else {
         fprintf(stderr, "Usage: %s <synthetic_cnnd_path>\n", argv[0]);

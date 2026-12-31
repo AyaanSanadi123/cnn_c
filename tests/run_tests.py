@@ -26,6 +26,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALL_ENGINE_SRCS = [
     "cnn/tensor/tensor.c",
     "cnn/data_engine/dataset.c",
+    "cnn/data_engine/augment.c",
     "cnn/optimizer/optimizer.c",
     "cnn/layers/conv/conv.c",
     "cnn/layers/relu/relu.c",
@@ -44,6 +45,13 @@ TESTS = [
         "kind": "c",
         "src": "tests/unit/test_tensor.c",
         "deps": ["cnn/tensor/tensor.c"],
+    },
+    {
+        "name": "augment",
+        "suite": "unit",
+        "kind": "c",
+        "src": "tests/unit/test_augment.c",
+        "deps": ["cnn/data_engine/augment.c", "cnn/tensor/tensor.c"],
     },
     {
         "name": "conv",
